@@ -1,6 +1,6 @@
 use crate::capture::{CaptureBackendImpl, Frame, ScreenCapturer};
 use crate::chart::analyze_candles;
-use crate::regions::{detect_regions, RegionMap, RegionRole};
+use crate::regions::{detect_regions_from_image, RegionMap, RegionRole};
 use anyhow::Result;
 use chrono::Utc;
 use image::RgbaImage;
@@ -55,21 +55,19 @@ impl VisionEngine {
         self.capturer.capture()
     }
 
-    /// Full or targeted observation. Re-scans layout when unreliable or interval elapsed.
+    /// Full or targeted observation. Re-scans layout from pixels when unreliable or interval elapsed.
     pub fn observe(&mut self) -> Result<(ScreenSnapshot, RgbaImage)> {
         let frame = self.capturer.capture()?;
-        let process_start = Instant::now();
         let need_full = {
             let map = self.regions.read();
             !map.reliable || self.last_full_scan.elapsed() >= self.full_rescan_interval
         };
 
         if need_full {
-            let dark_ui = looks_like_trading_ui(&frame.image);
-            let map = detect_regions(frame.image.width(), frame.image.height(), dark_ui);
+            let map = detect_regions_from_image(&frame.image);
             *self.regions.write() = map;
             self.last_full_scan = Instant::now();
-            debug!("full region rescan completed");
+            debug!("full dynamic region rescan completed");
         }
 
         let map = self.regions.read().clone();
@@ -107,12 +105,26 @@ impl VisionEngine {
                     .any(|(_, _, c)| *c >= self.min_confidence),
         };
 
-        // Visual account-mode hint from badge region green/red dominance.
         if let Some(rect) = map.rect(RegionRole::AccountBadge) {
             snap.account_mode = classify_account_badge(&frame.image, &rect);
         }
+        if snap.account_mode == AccountMode::Unknown {
+            // Fallback: scan top-right header strip for DEMO/LIVE color badge.
+            let header = map.rect(RegionRole::Header).unwrap_or(Rect {
+                x: 0,
+                y: 0,
+                width: frame.image.width(),
+                height: 48,
+            });
+            let right = Rect {
+                x: header.x + header.width as i32 / 2,
+                y: header.y,
+                width: header.width / 2,
+                height: header.height,
+            };
+            snap.account_mode = classify_account_badge(&frame.image, &right);
+        }
 
-        let _ = process_start;
         Ok((snap, frame.image))
     }
 
@@ -126,33 +138,35 @@ fn detect_open_positions(image: &RgbaImage, map: &RegionMap) -> Vec<ObservedPosi
         return vec![];
     };
 
-    // Heuristic: look for saturated green/red pixels inside the positions panel.
-    // This avoids inventing positions when the UI doesn't show any.
     let x0 = panel.x.max(0) as u32;
     let y0 = panel.y.max(0) as u32;
     let x1 = ((panel.x + panel.width as i32).max(0) as u32).min(image.width());
     let y1 = ((panel.y + panel.height as i32).max(0) as u32).min(image.height());
-
     if x1 <= x0 || y1 <= y0 {
         return vec![];
     }
 
     let mut green = 0u32;
     let mut red = 0u32;
+    let mut bright = 0u32;
     for y in y0..y1 {
         for x in x0..x1 {
             let p = image.get_pixel(x, y).0;
-            if p[1] > p[0] + 20 && p[1] > p[2] + 20 && p[1] > 80 {
+            if p[1] > p[0].saturating_add(20) && p[1] > p[2].saturating_add(20) && p[1] > 80 {
                 green += 1;
             }
-            if p[0] > p[1] + 20 && p[0] > p[2] + 20 && p[0] > 80 {
+            if p[0] > p[1].saturating_add(20) && p[0] > p[2].saturating_add(20) && p[0] > 80 {
                 red += 1;
+            }
+            let lum = (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3;
+            if lum > 160 {
+                bright += 1;
             }
         }
     }
 
-    let strong = green + red;
-    if strong < 400 {
+    // Require both colored exposure marker AND bright text ink — color alone is not enough.
+    if green + red < 250 || bright < 80 {
         return vec![];
     }
 
@@ -164,16 +178,17 @@ fn detect_open_positions(image: &RgbaImage, map: &RegionMap) -> Vec<ObservedPosi
         None
     };
 
-    // Approximate close button within the right side of the positions panel.
-    let bw = (panel.width / 5).max(40);
-    let bh = (panel.height / 3).max(18);
-    let close_button = Rect {
-        x: panel.x + panel.width as i32 - bw as i32 - 4,
-        y: panel.y + 6,
-        width: bw,
-        height: bh,
-    };
+    let close_button = map.rect(RegionRole::ClosePositionButton).or_else(|| {
+        // Fallback derived from the detected positions panel (not a fixed screen coord).
+        Some(Rect {
+            x: panel.x + (panel.width as i32 * 4 / 5),
+            y: panel.y + 8,
+            width: (panel.width / 6).max(28),
+            height: (panel.height / 2).max(16),
+        })
+    });
 
+    // Numeric fields stay Missing until OCR enrich fills them — never invent Entry/Lot/PnL/SL/TP.
     vec![ObservedPosition {
         id: None,
         kind: PositionKind::Broker,
@@ -185,28 +200,11 @@ fn detect_open_positions(image: &RgbaImage, map: &RegionMap) -> Vec<ObservedPosi
         pnl: MeasuredValue::missing(),
         stop_loss: MeasuredValue::missing(),
         take_profit: MeasuredValue::missing(),
-        close_button: Some(close_button),
+        close_button,
     }]
 }
 
-fn looks_like_trading_ui(image: &RgbaImage) -> bool {
-    let mut dark = 0u64;
-    let mut total = 0u64;
-    let step = 8u32;
-    for y in (0..image.height()).step_by(step as usize) {
-        for x in (0..image.width()).step_by(step as usize) {
-            let p = image.get_pixel(x, y).0;
-            let lum = (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3;
-            if lum < 70 {
-                dark += 1;
-            }
-            total += 1;
-        }
-    }
-    total > 0 && (dark as f64 / total as f64) > 0.45
-}
-
-fn classify_account_badge(image: &RgbaImage, rect: &projectx_configuration::Rect) -> AccountMode {
+fn classify_account_badge(image: &RgbaImage, rect: &Rect) -> AccountMode {
     let x0 = rect.x.max(0) as u32;
     let y0 = rect.y.max(0) as u32;
     let x1 = ((rect.x + rect.width as i32).max(0) as u32).min(image.width());
@@ -246,5 +244,9 @@ mod tests {
         assert!(snap.regions_reliable);
         assert!(!snap.candles.is_empty());
         assert_eq!(snap.account_mode, AccountMode::Demo);
+        assert!(snap
+            .elements
+            .iter()
+            .any(|e| e.kind == projectx_configuration::UiElementKind::BuyButton));
     }
 }

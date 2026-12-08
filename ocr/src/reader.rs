@@ -98,7 +98,55 @@ impl OcrEngine {
                 }
             });
         }
+
+        // Enrich open broker positions with OCR numbers from the positions panel.
+        // Missing stays Missing — never invent Entry/Lot/PnL/SL/TP.
+        if let Some(panel) = regions.rect(RegionRole::PositionsPanel) {
+            self.enrich_positions(snap, image, &panel)?;
+        }
         Ok(start.elapsed().as_millis() as u64)
+    }
+
+    fn enrich_positions(
+        &self,
+        snap: &mut ScreenSnapshot,
+        image: &RgbaImage,
+        panel: &Rect,
+    ) -> Result<()> {
+        if snap.open_positions.is_empty() {
+            return Ok(());
+        }
+        // Split panel into logical columns: side/instrument | size | entry | pnl | sl | tp | close
+        let col_w = (panel.width / 7).max(24);
+        let cols: Vec<Rect> = (0..7)
+            .map(|i| Rect {
+                x: panel.x + i * col_w as i32,
+                y: panel.y + 4,
+                width: col_w,
+                height: panel.height.saturating_sub(8),
+            })
+            .collect();
+
+        for pos in snap.open_positions.iter_mut() {
+            if pos.kind != projectx_configuration::PositionKind::Broker {
+                continue;
+            }
+            if let Ok(text) = self.read_region(image, &cols[0]) {
+                if let Some(inst) = detect_instrument(&text) {
+                    pos.instrument = Some(inst);
+                }
+            }
+            pos.size = self.read_number(image, &cols[1], false, None)?;
+            pos.entry = self.read_number(image, &cols[2], false, None)?;
+            pos.pnl = self.read_number(image, &cols[3], false, None)?;
+            pos.stop_loss = self.read_number(image, &cols[4], false, None)?;
+            pos.take_profit = self.read_number(image, &cols[5], false, None)?;
+            pos.current = snap.last_price.clone();
+            if pos.close_button.is_none() {
+                pos.close_button = Some(cols[6].clone());
+            }
+        }
+        Ok(())
     }
 
     fn read_number(

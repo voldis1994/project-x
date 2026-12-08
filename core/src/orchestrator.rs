@@ -329,25 +329,38 @@ fn core_loop(
                 last_click_failed = false;
             }
 
-            // Resume a previously approved LIVE action (so user Y/N doesn't
-            // only change UI text, but also continues execution).
+            // Resume a previously approved LIVE action after fresh screen re-check.
             if !runtime.read().halt_trading && !runtime.read().live_auth_pending {
                 if let Some(pending) = pending_live_execution.take() {
                     let mode_now = runtime.read().work_mode;
                     if matches!(mode_now, WorkMode::Live) {
-                        maybe_execute_trade(
+                        match live_reverify_before_execute(
                             &runtime,
-                            &memory,
                             &positions,
-                            &mut execution,
-                            &mut vision,
-                            &ocr,
-                            &pending.action,
-                            &pending.signal_label,
                             &snap,
-                            &mut last_click_failed,
-                            mode_now,
-                        )?;
+                            &pending.action,
+                        ) {
+                            Ok(()) => {
+                                maybe_execute_trade(
+                                    &runtime,
+                                    &memory,
+                                    &positions,
+                                    &mut execution,
+                                    &mut vision,
+                                    &ocr,
+                                    &pending.action,
+                                    &pending.signal_label,
+                                    &snap,
+                                    &mut last_click_failed,
+                                    mode_now,
+                                )?;
+                            }
+                            Err(reason) => {
+                                runtime.write().status_line =
+                                    format!("LIVE re-check failed — action cancelled: {reason}");
+                                warn!(%reason, "LIVE pending action cancelled after re-verify");
+                            }
+                        }
                     } else {
                         pending_live_execution = Some(pending);
                     }
@@ -408,25 +421,52 @@ fn core_loop(
                 runtime.set_module("scalping", ModuleStatus::Ready, "analysis-only / halted");
             }
 
-            // Execute pending AI-proposed actions in LONGER TRADE mode.
-            if !halt
-                && style == TradeStyle::LongerTrade
-                && matches!(mode, WorkMode::Demo | WorkMode::Live)
-                && pending_ai_actions.is_some()
-            {
+            // Execute pending AI-proposed actions (trades + chart tools) in LONGER TRADE / ANALYSIS.
+            if !halt && pending_ai_actions.is_some() {
                 let last_ai = runtime.read().last_ai.clone();
                 if let (Some(last_ai), Some(pending_id)) = (last_ai, pending_ai_id) {
                     if last_ai.id == pending_id && !last_ai.stale {
                         let actions = pending_ai_actions.take().unwrap_or_default();
-                        let actionable = actions.into_iter().find(|a| {
-                            matches!(
-                                a.action_type,
+                        for action in actions {
+                            if is_chart_tool_action(action.action_type) {
+                                // Chart drawing/tools do not require LIVE money auth.
+                                if let Err(e) = execute_chart_tool(
+                                    &mut execution,
+                                    &snap,
+                                    &action,
+                                    &mut last_click_failed,
+                                ) {
+                                    warn!(error = %e, "chart tool action failed");
+                                    runtime.write().status_line = format!("Chart tool failed: {e}");
+                                } else {
+                                    memory.record_action(
+                                        &format!("{:?}", action.action_type),
+                                        &json!({"params": action.params}),
+                                        "chart-tool",
+                                        true,
+                                    )?;
+                                    runtime.write().status_line =
+                                        format!("Executed chart tool {:?}", action.action_type);
+                                }
+                                continue;
+                            }
+
+                            if !matches!(
+                                action.action_type,
                                 ActionType::OpenBuy
                                     | ActionType::OpenSell
                                     | ActionType::ClosePosition
-                            )
-                        });
-                        if let Some(action) = actionable {
+                                    | ActionType::SetStopLoss
+                                    | ActionType::SetTakeProfit
+                                    | ActionType::ModifyPosition
+                            ) {
+                                continue;
+                            }
+                            if !matches!(mode, WorkMode::Demo | WorkMode::Live)
+                                || style != TradeStyle::LongerTrade
+                            {
+                                continue;
+                            }
                             let need_auth = mode == WorkMode::Live
                                 && runtime.read().settings.safety.live_requires_authorization
                                 && action.requires_live_auth;
@@ -439,25 +479,21 @@ fn core_loop(
                                     action: action.clone(),
                                     signal_label: "ai".into(),
                                 });
-                            } else {
-                                let ai_label = "ai";
-                                maybe_execute_trade(
-                                    &runtime,
-                                    &memory,
-                                    &positions,
-                                    &mut execution,
-                                    &mut vision,
-                                    &ocr,
-                                    &action,
-                                    ai_label,
-                                    &snap,
-                                    &mut last_click_failed,
-                                    mode,
-                                )?;
+                                break;
                             }
-                        } else {
-                            // Only chart/drawing/no-op actions proposed => nothing to execute.
-                            pending_ai_actions = None;
+                            maybe_execute_trade(
+                                &runtime,
+                                &memory,
+                                &positions,
+                                &mut execution,
+                                &mut vision,
+                                &ocr,
+                                &action,
+                                "ai",
+                                &snap,
+                                &mut last_click_failed,
+                                mode,
+                            )?;
                         }
                     }
                 }
@@ -621,6 +657,166 @@ fn ingest_user_command(
     Ok(())
 }
 
+fn live_reverify_before_execute(
+    runtime: &SharedRuntime,
+    positions: &PositionManager,
+    snap: &projectx_configuration::ScreenSnapshot,
+    action: &projectx_configuration::ProposedAction,
+) -> Result<(), String> {
+    if runtime.read().work_mode != WorkMode::Live {
+        return Err("work mode is no longer LIVE".into());
+    }
+    if snap.account_mode != projectx_configuration::AccountMode::Live {
+        return Err(format!(
+            "screen account mode is {:?}, expected LIVE",
+            snap.account_mode
+        ));
+    }
+    if !snap.regions_reliable || !snap.window_found {
+        return Err("Capital.com UI regions unreliable after auth".into());
+    }
+    if snap.last_price.value.is_none() && snap.bid.value.is_none() {
+        return Err("current price missing — refusing LIVE action".into());
+    }
+    let expected_inst = runtime.read().settings.instrument.clone();
+    if let Some(inst) = &snap.instrument {
+        if !inst.eq_ignore_ascii_case(&expected_inst) {
+            return Err(format!(
+                "instrument mismatch after auth: {inst} vs {expected_inst}"
+            ));
+        }
+    } else {
+        return Err("instrument not readable after LIVE auth".into());
+    }
+    if positions.ambiguous() {
+        return Err("position status ambiguous — refusing LIVE action".into());
+    }
+    match action.action_type {
+        ActionType::ClosePosition | ActionType::ModifyPosition
+            if !positions.has_broker_position() =>
+        {
+            return Err("no broker position visible for close/modify".into());
+        }
+        ActionType::OpenBuy | ActionType::OpenSell if positions.has_broker_position() => {
+            return Err("broker position already open — refusing duplicate LIVE open".into());
+        }
+        _ => {}
+    }
+    if let Some(ai) = runtime.read().last_ai.clone() {
+        if ai.stale {
+            return Err("AI decision became stale before LIVE execution".into());
+        }
+    }
+    Ok(())
+}
+
+fn is_chart_tool_action(action: ActionType) -> bool {
+    matches!(
+        action,
+        ActionType::DrawHorizontalLine
+            | ActionType::DrawTrendline
+            | ActionType::DrawRectangle
+            | ActionType::DrawText
+            | ActionType::DrawPriceLabel
+            | ActionType::DrawLongPositionGraphic
+            | ActionType::DrawShortPositionGraphic
+            | ActionType::RecolorObject
+            | ActionType::MoveObject
+            | ActionType::DeleteObject
+            | ActionType::SetTimeframe
+            | ActionType::ZoomChart
+            | ActionType::NavigateInstrument
+    )
+}
+
+fn execute_chart_tool(
+    execution: &mut ExecutionEngine,
+    snap: &projectx_configuration::ScreenSnapshot,
+    action: &projectx_configuration::ProposedAction,
+    last_click_failed: &mut bool,
+) -> Result<()> {
+    let chart = snap
+        .elements
+        .iter()
+        .find(|e| e.kind == projectx_configuration::UiElementKind::Chart)
+        .map(|e| e.region.clone())
+        .ok_or_else(|| anyhow::anyhow!("chart region not found dynamically"))?;
+
+    // Prefer a detected chart toolbar control; otherwise click near chart left edge tools.
+    let toolbar = snap
+        .elements
+        .iter()
+        .find(|e| e.kind == projectx_configuration::UiElementKind::ChartTool)
+        .map(|e| e.region.clone());
+
+    if let Some(tb) = toolbar {
+        let _ = execution.click_element("ai-chart", &tb)?;
+        thread::sleep(Duration::from_millis(120));
+    }
+
+    // Draw/interact on chart using relative params when provided (0..1), else chart center.
+    let rx = action
+        .params
+        .get("x")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.5)
+        .clamp(0.05, 0.95);
+    let ry = action
+        .params
+        .get("y")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.5)
+        .clamp(0.05, 0.95);
+    let x2 = action
+        .params
+        .get("x2")
+        .and_then(|v| v.as_f64())
+        .unwrap_or((rx + 0.15).min(0.95));
+    let y2 = action
+        .params
+        .get("y2")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(ry);
+
+    let p1 = projectx_configuration::Rect {
+        x: chart.x + (chart.width as f64 * rx) as i32,
+        y: chart.y + (chart.height as f64 * ry) as i32,
+        width: 4,
+        height: 4,
+    };
+    let p2 = projectx_configuration::Rect {
+        x: chart.x + (chart.width as f64 * x2) as i32,
+        y: chart.y + (chart.height as f64 * y2) as i32,
+        width: 4,
+        height: 4,
+    };
+
+    match action.action_type {
+        ActionType::DrawTrendline | ActionType::DrawRectangle => {
+            let r1 = execution.click_element("ai-chart", &p1)?;
+            thread::sleep(Duration::from_millis(80));
+            let r2 = execution.click_element("ai-chart", &p2)?;
+            *last_click_failed = !(r1.ok && r2.ok);
+        }
+        ActionType::DrawText | ActionType::DrawPriceLabel => {
+            let r = execution.click_element("ai-chart", &p1)?;
+            if let Some(serde_json::Value::String(text)) = action.params.get("text") {
+                let _ = execution.type_into_focused("ai-chart", text)?;
+            }
+            *last_click_failed = !r.ok;
+        }
+        ActionType::DeleteObject => {
+            let r = execution.click_element("ai-chart", &p1)?;
+            *last_click_failed = !r.ok;
+        }
+        _ => {
+            let r = execution.click_element("ai-chart", &p1)?;
+            *last_click_failed = !r.ok;
+        }
+    }
+    Ok(())
+}
+
 fn maybe_execute_trade(
     runtime: &SharedRuntime,
     memory: &MemoryEngine,
@@ -640,6 +836,13 @@ fn maybe_execute_trade(
     if before.account_mode == projectx_configuration::AccountMode::Live && mode == WorkMode::Demo {
         warn!("screen shows LIVE but mode is DEMO — refusing trade");
         return Ok(());
+    }
+    if mode == WorkMode::Live {
+        if let Err(reason) = live_reverify_before_execute(runtime, positions, before, action) {
+            runtime.write().status_line = format!("LIVE blocked: {reason}");
+            warn!(%reason, "LIVE execute blocked by re-verify");
+            return Ok(());
+        }
     }
 
     let fingerprint = format!("{:?}-{}", action.action_type, signal_label);

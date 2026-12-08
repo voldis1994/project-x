@@ -163,29 +163,75 @@ def generate(req: Dict[str, Any]) -> Dict[str, Any]:
         except Exception:  # noqa: BLE001
             config = None
 
-        # Multimodal attempt: when we have an image_b64, decode and pass it to
-        # the OpenVINO VL pipeline. If the OpenVINO API expects a different
-        # payload shape, we fall back to text-only generation.
+        # Chart vision is required when image_b64 is present.
+        # Do NOT silently fall back to text-only "analysis" without seeing the chart.
+        require_image = bool(image_b64) or bool((req.get("require_image")))
+        pil = None
         if image_b64:
-            try:
-                import base64 as _b64
-                import io as _io
-                from PIL import Image
+            import base64 as _b64
+            import io as _io
+            from PIL import Image
 
-                img_bytes = _b64.b64decode(image_b64)
-                pil = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
-                payload: Dict[str, Any] = {"prompt": user, "image": pil}
-                if config is not None:
-                    out = PIPE.generate(payload, config)
-                else:
-                    out = PIPE.generate(payload)
-            except Exception:
-                # Guaranteed liveness: never crash worker because of image wiring.
-                if config is not None:
-                    out = PIPE.generate(user, config)
-                else:
-                    out = PIPE.generate(user)
+            img_bytes = _b64.b64decode(image_b64)
+            pil = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
+
+        if require_image and pil is None:
+            LAST_ERROR = "chart image required but missing/undecodable"
+            return {
+                "id": str(uuid.uuid4()),
+                "request_id": req.get("id"),
+                "created_at": now(),
+                "ok": False,
+                "error": LAST_ERROR,
+                "analysis": "",
+                "rationale": "Refusing text-only market analysis without chart image.",
+                "proposed_actions": [],
+                "confidence": 0.0,
+                "load_ms": None,
+                "generate_ms": int((time.time() - t0) * 1000),
+                "device": DEVICE,
+                "raw_text": None,
+            }
+
+        if pil is not None:
+            # Try several OpenVINO GenAI call shapes; fail hard if none accept the image.
+            last_err = None
+            out = None
+            attempts = [
+                {"prompt": f"{system}\n{user}", "image": pil},
+                [pil, f"{system}\n{user}"],
+                (pil, f"{system}\n{user}"),
+            ]
+            for payload in attempts:
+                try:
+                    if config is not None:
+                        out = PIPE.generate(payload, config)
+                    else:
+                        out = PIPE.generate(payload)
+                    last_err = None
+                    break
+                except Exception as e:  # noqa: BLE001
+                    last_err = str(e)
+                    out = None
+            if out is None:
+                LAST_ERROR = f"VLM image generate failed: {last_err}"
+                return {
+                    "id": str(uuid.uuid4()),
+                    "request_id": req.get("id"),
+                    "created_at": now(),
+                    "ok": False,
+                    "error": LAST_ERROR,
+                    "analysis": "",
+                    "rationale": "Chart image could not be passed to Qwen — refusing blind analysis.",
+                    "proposed_actions": [],
+                    "confidence": 0.0,
+                    "load_ms": None,
+                    "generate_ms": int((time.time() - t0) * 1000),
+                    "device": DEVICE,
+                    "raw_text": None,
+                }
         else:
+            # Text-only is allowed only for non-chart utility prompts (no image attached).
             if config is not None:
                 out = PIPE.generate(user, config)
             else:

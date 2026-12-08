@@ -11,6 +11,8 @@ pub struct AiRequest {
     pub vision_summary: Value,
     pub user_prompt: String,
     pub image_b64: Option<String>,
+    /// When true, worker must refuse text-only generation without a chart image.
+    pub require_image: bool,
     pub max_new_tokens: u32,
 }
 

@@ -6,7 +6,9 @@
 //! - Entry only after configured N-point grid breakout (default 10 if user-defined)
 //! - BUY and SELL allowed
 //! - Robot-initiated close requires positive on-screen P&L
+//! - Positive P&L does NOT force an immediate close; the system may choose to hold
 //! - No RSI/MACD/EMA/ATR, no cooldown, daily loss limit, fixed R:R, TP1/TP2, etc.
+//! - Do NOT invent close filters (no return-to-level, no extra breakout exit)
 
 use anyhow::{bail, Result};
 use projectx_configuration::{
@@ -22,8 +24,12 @@ pub enum ScalpSignal {
     None,
     Enter(TradeSide),
     Hold,
+    /// Close is allowed because on-screen P&L is positive.
+    /// Timing remains situational; CORE may still hold if halted/ambiguous.
     Close,
-    Blocked { reason: String },
+    Blocked {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,35 +166,16 @@ impl ScalpingEngine {
         };
 
         if self.state.in_position {
-            // Robot may close only with positive on-screen P&L.
-            // Use the position P&L (preferred). If positions P&L is missing,
-            // fall back to snapshot P&L only when in_position is already known.
+            // USER RULE ONLY: robot-initiated close requires positive on-screen P&L.
+            // Do NOT add return-to-level / breakout-exit / other invented filters.
             if self.state.position_pnl.is_none() {
                 self.state.position_pnl = snap.pnl.value;
             }
             let pnl = self.state.position_pnl;
-
-            let upper = reference + points;
-            let lower = reference - points;
-            let sig = match (pnl, self.state.position_side, prev_price) {
-                (Some(p), Some(TradeSide::Buy), Some(prev))
-                    if p > 0.0 && prev > upper && price <= upper =>
-                {
-                    ScalpSignal::Close
-                }
-                (Some(p), Some(TradeSide::Sell), Some(prev))
-                    if p > 0.0 && prev < lower && price >= lower =>
-                {
-                    ScalpSignal::Close
-                }
-                (Some(p), None, Some(prev)) if p > 0.0 && prev > upper && price <= upper => {
-                    ScalpSignal::Close
-                }
-                (Some(p), None, Some(prev)) if p > 0.0 && prev < lower && price >= lower => {
-                    ScalpSignal::Close
-                }
-                (Some(p), _, _) if p <= 0.0 => ScalpSignal::Hold,
-                _ => ScalpSignal::Hold,
+            let sig = match pnl {
+                Some(p) if p > 0.0 => ScalpSignal::Close,
+                Some(_) => ScalpSignal::Hold,
+                None => ScalpSignal::Hold,
             };
             self.state.last_signal = sig.clone();
             return sig;
@@ -198,7 +185,6 @@ impl ScalpingEngine {
         let lower = reference - points;
 
         // Entry only after a true crossing of the user-defined breakout level.
-        // (No crossing information => no entry.)
         let sig = match prev_price {
             Some(prev) if prev <= upper && price > upper => ScalpSignal::Enter(TradeSide::Buy),
             Some(prev) if prev >= lower && price < lower => ScalpSignal::Enter(TradeSide::Sell),
@@ -267,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn breakout_and_positive_pnl_close() {
+    fn breakout_crossing_and_positive_pnl_close_without_return_filter() {
         let settings = Settings::default();
         let mut eng = ScalpingEngine::from_settings(&settings);
         eng.set_reference_level(100.0);
@@ -280,9 +266,10 @@ mod tests {
             eng.evaluate(&snap(111.0, Some(5))),
             ScalpSignal::Hold
         ));
+        // Positive P&L alone allows Close — no return-to-level required.
         eng.sync_position(true, Some(TradeSide::Buy), Some(2.0));
         assert!(matches!(
-            eng.evaluate(&snap(110.0, Some(5))),
+            eng.evaluate(&snap(111.0, Some(5))),
             ScalpSignal::Close
         ));
         let blocked = eng.evaluate(&snap(111.0, Some(60)));

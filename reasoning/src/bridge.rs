@@ -178,7 +178,7 @@ impl AiEngine {
         Ok(())
     }
 
-    /// Ask the model. Returns quickly via offline stub when the worker/model is unavailable.
+    /// Ask the model. Chart modes require a targeted image — never invent visual analysis.
     pub fn reason(
         &mut self,
         user_prompt: &str,
@@ -188,7 +188,18 @@ impl AiEngine {
         mode: WorkMode,
     ) -> Result<AiDecision> {
         let request_id = Uuid::new_v4();
+        let require_image = matches!(mode, WorkMode::Analysis)
+            || matches!(
+                self.settings.trade_style,
+                projectx_configuration::TradeStyleSetting::LongerTrade
+            );
+        if require_image && targeted_image.is_none() {
+            bail!("chart image required for AI analysis — refusing blind text-only reasoning");
+        }
         let image_b64 = targeted_image.map(encode_png_b64).transpose()?;
+        if require_image && image_b64.is_none() {
+            bail!("failed to encode chart image for AI");
+        }
         let req = AiRequest {
             id: request_id,
             created_at: Utc::now(),
@@ -196,6 +207,7 @@ impl AiEngine {
             vision_summary: vision_summary.clone(),
             user_prompt: user_prompt.to_string(),
             image_b64,
+            require_image,
             max_new_tokens: self.settings.ai.max_new_tokens,
         };
 
@@ -221,11 +233,45 @@ impl AiEngine {
                 device: Some(self.status.read().device.clone()),
                 raw_text: None,
             })
+        } else if require_image {
+            AiResponse {
+                id: Uuid::new_v4(),
+                request_id,
+                created_at: Utc::now(),
+                ok: false,
+                error: Some("offline-stub cannot visually analyze chart".into()),
+                analysis: String::new(),
+                rationale: "Model worker unavailable — no blind chart analysis.".into(),
+                proposed_actions: vec![],
+                confidence: 0.0,
+                load_ms: Some(0),
+                generate_ms: Some(started.elapsed().as_millis() as u64),
+                device: Some("offline-stub".into()),
+                raw_text: None,
+            }
         } else {
             offline_reason(&req, mode)
         };
 
-        let decision = decision_from_response(&response, &vision_summary)?;
+        if !response.ok {
+            warn!(
+                error = ?response.error,
+                "AI response not ok — marking decision non-actionable"
+            );
+        }
+
+        let mut decision = decision_from_response(&response, &vision_summary)?;
+        if !response.ok {
+            decision.stale = true;
+            decision.proposed_actions.clear();
+            decision.confidence = 0.0;
+            if decision.analysis.is_empty() {
+                decision.analysis = response
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "AI visual analysis failed".into());
+            }
+        }
         *self.last_decision.write() = Some(decision.clone());
         self.status.write().cold_start = false;
         Ok(decision)
