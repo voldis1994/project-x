@@ -147,6 +147,10 @@ fn core_loop(
     let mut last_ui = Instant::now();
     let mut running = false;
     let mut last_click_failed = false;
+    let mut last_ai_restart = Instant::now()
+        .checked_sub(Duration::from_secs(120))
+        .unwrap_or_else(Instant::now);
+    let mut ai_restart_failures: u32 = 0;
     let ai_busy = Arc::new(AtomicBool::new(false));
     let ai_decision_tx = bus.sender();
     struct PendingLiveExecution {
@@ -383,7 +387,12 @@ fn core_loop(
             }
             let ai_alive = ai_shared.lock().worker_alive();
             if !ai_alive {
-                runtime.set_module("ai", ModuleStatus::Degraded, "worker not alive");
+                let detail = ai_shared
+                    .lock()
+                    .status()
+                    .last_error
+                    .unwrap_or_else(|| "worker not alive".into());
+                runtime.set_module("ai", ModuleStatus::Degraded, detail);
             }
             if let Some(plan) = recovery.diagnose(
                 Some(&snap),
@@ -425,15 +434,33 @@ fn core_loop(
                     vision.invalidate_regions();
                 }
                 if plan.restart_ai_worker {
-                    let mut guard = ai_shared.lock();
-                    guard.shutdown();
-                    let _ = guard.start_worker();
+                    // Back off hard after native OpenVINO crashes — avoid 60 Hz restart spam.
+                    let wait_secs = (30u64 * (1u64 << ai_restart_failures.min(3))).min(300);
+                    if last_ai_restart.elapsed() >= Duration::from_secs(wait_secs) {
+                        last_ai_restart = Instant::now();
+                        ai_restart_failures = ai_restart_failures.saturating_add(1);
+                        let mut guard = ai_shared.lock();
+                        guard.shutdown();
+                        let _ = guard.start_worker();
+                        runtime.write().status_line = format!(
+                            "aicrash — restarted worker (backoff {}s, attempt {})",
+                            wait_secs, ai_restart_failures
+                        );
+                    } else {
+                        runtime.write().status_line = format!(
+                            "aicrash — waiting {}s before next AI restart",
+                            wait_secs.saturating_sub(last_ai_restart.elapsed().as_secs())
+                        );
+                    }
                 }
                 runtime.set_module("recovery", ModuleStatus::Degraded, plan.error.code.clone());
             } else {
                 runtime.set_module("recovery", ModuleStatus::Ready, "ok");
                 // Clear transient click failure after a clean cycle.
                 last_click_failed = false;
+                if ai_alive {
+                    ai_restart_failures = 0;
+                }
             }
 
             // Resume a previously approved LIVE action after fresh screen re-check.
@@ -640,9 +667,10 @@ fn core_loop(
             let scalp_close_ai = style == TradeStyle::Scalping
                 && positions.has_broker_position()
                 && scalping.robot_close_allowed();
-            if matches!(style, TradeStyle::LongerTrade)
+            if (matches!(style, TradeStyle::LongerTrade)
                 || mode == WorkMode::Analysis
-                || scalp_close_ai
+                || scalp_close_ai)
+                && ai_alive
             {
                 if pending_ai_actions.is_none() && !ai_busy.load(Ordering::SeqCst) {
                     ai_busy.store(true, Ordering::SeqCst);

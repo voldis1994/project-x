@@ -124,12 +124,12 @@ if not exist "ai_worker\.venv\Scripts\python.exe" (
 set "VENV_PY=%CD%\ai_worker\.venv\Scripts\python.exe"
 set "PROJECTX_PYTHON=%VENV_PY%"
 "%VENV_PY%" -m pip install --upgrade pip >> "logs\install.log" 2>&1
-echo [INFO] Qwen3-VL needs OpenVINO GenAI 2026.x (not 2025.x)
+echo [INFO] Qwen3-VL needs OpenVINO GenAI 2026.4+ (2026.2 can crash with 0xC0000005)
 "%VENV_PY%" -m pip install -r ai_worker\requirements.txt >> "logs\install.log" 2>&1
 if errorlevel 1 (
-  echo [WARN] Pinned 2026.2.1 install failed - trying newer OpenVINO GenAI...
+  echo [WARN] Pinned 2026.4.1 install failed - trying newer OpenVINO GenAI...
   "%VENV_PY%" -m pip install -U "huggingface_hub>=0.26.0" pillow numpy >> "logs\install.log" 2>&1
-  "%VENV_PY%" -m pip install -U "openvino>=2026.2.1" "openvino-tokenizers>=2026.2.1.0" "openvino-genai>=2026.2.1.0" >> "logs\install.log" 2>&1
+  "%VENV_PY%" -m pip install -U "openvino>=2026.4.1" "openvino-tokenizers>=2026.4.1.0" "openvino-genai>=2026.4.1.0" >> "logs\install.log" 2>&1
   if errorlevel 1 (
     echo [WARN] Stable wheels failed - trying OpenVINO nightly...
     "%VENV_PY%" -m pip install -U --pre --extra-index-url https://storage.openvinotoolkit.org/simple/wheels/nightly openvino openvino-tokenizers openvino-genai >> "logs\install.log" 2>&1

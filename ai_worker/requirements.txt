@@ -1,8 +1,9 @@
-# Qwen3-VL OpenVINO IR needs OpenVINO GenAI 2026.1+ (2025.x cannot load it).
-# Prefer stable 2026.2.x; fall back notes are in INSTALL.bat / README.
-openvino==2026.2.1
-openvino-genai==2026.2.1.0
-openvino-tokenizers==2026.2.1.0
+# Qwen3-VL needs OpenVINO GenAI >= 2026.3 (VLMPipeline support).
+# 2026.2.x can native-crash (Windows 0xC0000005) on this IR.
+# Prefer 2026.4.1+ for Intel GPU/CPU stability on Core Ultra.
+openvino==2026.4.1
+openvino-genai==2026.4.1.0
+openvino-tokenizers==2026.4.1.0
 numpy>=2.1.0
 pillow>=11.0.0
 huggingface_hub>=0.26.0
