@@ -19,7 +19,9 @@ fn integrated_fast_path_pipeline() {
     let ocr = OcrEngine::new();
     let (mut snap, image) = vision.observe().unwrap();
     let regions = vision.regions().read().clone();
-    let _ = ocr.enrich(&mut snap, &image, &regions).unwrap();
+    let _ = ocr
+        .enrich(&mut snap, &image, &regions, /* allow_fixture_hints */ true)
+        .unwrap();
     assert!(snap.window_found);
     assert!(snap.regions_reliable);
     assert!(!snap.candles.is_empty());

@@ -319,6 +319,31 @@ pub fn synthesize_fixture(width: u32, height: u32) -> RgbaImage {
         b"SELL",
         Rgba([255, 255, 255, 255]),
     );
+
+    // Positions panel (used for open_positions detection and ClosePosition button).
+    let panel_x: u32 = 40;
+    let panel_y: u32 = height.saturating_sub(140);
+    let panel_w: u32 = width.saturating_sub(280);
+    let panel_h: u32 = 60;
+    fill_rect(&mut img, panel_x, panel_y, panel_w, panel_h, Rgba([22, 28, 38, 255]));
+    // Large green area to indicate an open BUY-like position row.
+    fill_rect(
+        &mut img,
+        panel_x + panel_w.saturating_mul(2) / 3,
+        panel_y + 10,
+        panel_w.saturating_div(4),
+        panel_h.saturating_sub(20),
+        Rgba([80, 220, 120, 255]),
+    );
+    // Smaller red close button area.
+    fill_rect(
+        &mut img,
+        panel_x + panel_w.saturating_mul(4) / 5,
+        panel_y + 16,
+        panel_w.saturating_div(8).max(40),
+        panel_h.saturating_div(3).max(18),
+        Rgba([190, 60, 60, 255]),
+    );
     // Balance / equity / pnl
     fill_rect(
         &mut img,

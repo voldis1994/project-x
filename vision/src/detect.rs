@@ -6,7 +6,8 @@ use chrono::Utc;
 use image::RgbaImage;
 use parking_lot::RwLock;
 use projectx_configuration::{
-    AccountMode, CaptureBackend, MeasuredValue, ScreenSnapshot, Settings,
+    AccountMode, CaptureBackend, MeasuredValue, ObservedPosition, PositionKind, Rect,
+    ScreenSnapshot, Settings, TradeSide,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -96,7 +97,7 @@ impl VisionEngine {
             lot_size: MeasuredValue::missing(),
             elements: map.to_elements(),
             candles,
-            open_positions: vec![],
+            open_positions: detect_open_positions(&frame.image, &map),
             popups: vec![],
             errors: vec![],
             regions_reliable: map.reliable
@@ -118,6 +119,74 @@ impl VisionEngine {
     pub fn invalidate_regions(&mut self) {
         self.regions.write().reliable = false;
     }
+}
+
+fn detect_open_positions(image: &RgbaImage, map: &RegionMap) -> Vec<ObservedPosition> {
+    let Some(panel) = map.rect(RegionRole::PositionsPanel) else {
+        return vec![];
+    };
+
+    // Heuristic: look for saturated green/red pixels inside the positions panel.
+    // This avoids inventing positions when the UI doesn't show any.
+    let x0 = panel.x.max(0) as u32;
+    let y0 = panel.y.max(0) as u32;
+    let x1 = ((panel.x + panel.width as i32).max(0) as u32).min(image.width());
+    let y1 = ((panel.y + panel.height as i32).max(0) as u32).min(image.height());
+
+    if x1 <= x0 || y1 <= y0 {
+        return vec![];
+    }
+
+    let mut green = 0u32;
+    let mut red = 0u32;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = image.get_pixel(x, y).0;
+            if p[1] > p[0] + 20 && p[1] > p[2] + 20 && p[1] > 80 {
+                green += 1;
+            }
+            if p[0] > p[1] + 20 && p[0] > p[2] + 20 && p[0] > 80 {
+                red += 1;
+            }
+        }
+    }
+
+    let strong = green + red;
+    if strong < 400 {
+        return vec![];
+    }
+
+    let side = if green > red {
+        Some(TradeSide::Buy)
+    } else if red > green {
+        Some(TradeSide::Sell)
+    } else {
+        None
+    };
+
+    // Approximate close button within the right side of the positions panel.
+    let bw = (panel.width / 5).max(40);
+    let bh = (panel.height / 3).max(18);
+    let close_button = Rect {
+        x: panel.x + panel.width as i32 - bw as i32 - 4,
+        y: panel.y + 6,
+        width: bw,
+        height: bh,
+    };
+
+    vec![ObservedPosition {
+        id: None,
+        kind: PositionKind::Broker,
+        side,
+        instrument: None,
+        size: MeasuredValue::missing(),
+        entry: MeasuredValue::missing(),
+        current: MeasuredValue::missing(),
+        pnl: MeasuredValue::missing(),
+        stop_loss: MeasuredValue::missing(),
+        take_profit: MeasuredValue::missing(),
+        close_button: Some(close_button),
+    }]
 }
 
 fn looks_like_trading_ui(image: &RgbaImage) -> bool {

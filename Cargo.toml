@@ -23,7 +23,7 @@ version = "1.0.0"
 edition = "2021"
 authors = ["PROJECT X"]
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.100"
 
 [workspace.dependencies]
 projectx-core = { path = "core" }

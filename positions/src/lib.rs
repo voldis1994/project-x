@@ -48,11 +48,17 @@ impl PositionManager {
             }
         }
         let mut st = self.state.write();
-        // If OCR didn't find rows but PnL suggests exposure, keep prior broker list.
-        if broker.is_empty() && st.broker_positions.is_empty() {
-            // no-op
-        } else if !broker.is_empty() {
+        // Update broker positions based on what the vision layer detected.
+        // If detection returned empty but the screen P&L suggests exposure,
+        // keep previous positions to avoid flip-flopping due to OCR failures.
+        if !broker.is_empty() {
             st.broker_positions = broker;
+        } else if !st.broker_positions.is_empty() {
+            let pnl = snap.pnl.value.unwrap_or(0.0);
+            let keep = pnl.abs() > 0.01;
+            if !keep {
+                st.broker_positions.clear();
+            }
         }
         st.chart_graphics = graphics;
         st.last_update = Some(snap.captured_at);

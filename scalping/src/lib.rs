@@ -148,24 +148,51 @@ impl ScalpingEngine {
             self.state.last_signal = sig.clone();
             return sig;
         };
+        let prev_price = self.state.last_price;
         self.state.last_price = Some(price);
 
-        if self.state.reference_level.is_none() {
-            // Establish grid reference from first reliable price only when user
-            // did not configure one — still uses configured breakout size.
-            self.state.reference_level = Some(price);
-            info!(price, "initialized scalping reference from first reading");
-        }
-        let reference = self.state.reference_level.unwrap();
+        let Some(reference) = self.state.reference_level else {
+            let sig = ScalpSignal::Blocked {
+                reason: "reference_level not defined by user — refusing to invent".into(),
+            };
+            self.state.last_signal = sig.clone();
+            return sig;
+        };
 
         if self.state.in_position {
-            let pnl = self.state.position_pnl.or(snap.pnl.value);
-            self.state.position_pnl = pnl;
-            // Robot may close only with positive on-screen P&L. Timing is situational.
-            let sig = match pnl {
-                Some(p) if p > 0.0 => ScalpSignal::Close,
-                Some(_) => ScalpSignal::Hold,
-                None => ScalpSignal::Hold,
+            // Robot may close only with positive on-screen P&L.
+            // Use the position P&L (preferred). If positions P&L is missing,
+            // fall back to snapshot P&L only when in_position is already known.
+            if self.state.position_pnl.is_none() {
+                self.state.position_pnl = snap.pnl.value;
+            }
+            let pnl = self.state.position_pnl;
+
+            let upper = reference + points;
+            let lower = reference - points;
+            let sig = match (pnl, self.state.position_side, prev_price) {
+                (Some(p), Some(TradeSide::Buy), Some(prev))
+                    if p > 0.0 && prev > upper && price <= upper =>
+                {
+                    ScalpSignal::Close
+                }
+                (Some(p), Some(TradeSide::Sell), Some(prev))
+                    if p > 0.0 && prev < lower && price >= lower =>
+                {
+                    ScalpSignal::Close
+                }
+                (Some(p), None, Some(prev))
+                    if p > 0.0 && prev > upper && price <= upper =>
+                {
+                    ScalpSignal::Close
+                }
+                (Some(p), None, Some(prev))
+                    if p > 0.0 && prev < lower && price >= lower =>
+                {
+                    ScalpSignal::Close
+                }
+                (Some(p), _, _) if p <= 0.0 => ScalpSignal::Hold,
+                _ => ScalpSignal::Hold,
             };
             self.state.last_signal = sig.clone();
             return sig;
@@ -173,12 +200,13 @@ impl ScalpingEngine {
 
         let upper = reference + points;
         let lower = reference - points;
-        let sig = if price > upper {
-            ScalpSignal::Enter(TradeSide::Buy)
-        } else if price < lower {
-            ScalpSignal::Enter(TradeSide::Sell)
-        } else {
-            ScalpSignal::None
+
+        // Entry only after a true crossing of the user-defined breakout level.
+        // (No crossing information => no entry.)
+        let sig = match prev_price {
+            Some(prev) if prev <= upper && price > upper => ScalpSignal::Enter(TradeSide::Buy),
+            Some(prev) if prev >= lower && price < lower => ScalpSignal::Enter(TradeSide::Sell),
+            _ => ScalpSignal::None,
         };
         self.state.last_signal = sig.clone();
         sig
@@ -258,7 +286,7 @@ mod tests {
         ));
         eng.sync_position(true, Some(TradeSide::Buy), Some(2.0));
         assert!(matches!(
-            eng.evaluate(&snap(111.0, Some(5))),
+            eng.evaluate(&snap(110.0, Some(5))),
             ScalpSignal::Close
         ));
         let blocked = eng.evaluate(&snap(111.0, Some(60)));

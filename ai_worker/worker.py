@@ -139,6 +139,7 @@ def generate(req: Dict[str, Any]) -> Dict[str, Any]:
     prompt = req.get("user_prompt") or ""
     context = req.get("task_context") or {}
     vision = req.get("vision_summary") or {}
+    image_b64 = req.get("image_b64")
     system = (
         "You are PROJECT X local reasoning module for Capital.com screen control. "
         "Respond with JSON keys: analysis, rationale, proposed_actions, confidence. "
@@ -162,10 +163,33 @@ def generate(req: Dict[str, Any]) -> Dict[str, Any]:
         except Exception:  # noqa: BLE001
             config = None
 
-        if config is not None:
-            out = PIPE.generate(user, config)
+        # Multimodal attempt: when we have an image_b64, decode and pass it to
+        # the OpenVINO VL pipeline. If the OpenVINO API expects a different
+        # payload shape, we fall back to text-only generation.
+        if image_b64:
+            try:
+                import base64 as _b64
+                import io as _io
+                from PIL import Image
+
+                img_bytes = _b64.b64decode(image_b64)
+                pil = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
+                payload: Dict[str, Any] = {"prompt": user, "image": pil}
+                if config is not None:
+                    out = PIPE.generate(payload, config)
+                else:
+                    out = PIPE.generate(payload)
+            except Exception:
+                # Guaranteed liveness: never crash worker because of image wiring.
+                if config is not None:
+                    out = PIPE.generate(user, config)
+                else:
+                    out = PIPE.generate(user)
         else:
-            out = PIPE.generate(user)
+            if config is not None:
+                out = PIPE.generate(user, config)
+            else:
+                out = PIPE.generate(user)
         text = str(out)
         COLD = False
         parsed = try_parse_json(text)

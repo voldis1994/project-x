@@ -14,10 +14,11 @@ use projectx_ocr::OcrEngine;
 use projectx_positions::PositionManager;
 use projectx_reasoning::AiEngine;
 use projectx_recovery::RecoveryEngine;
-use projectx_scalping::{ScalpSignal, ScalpingEngine};
+use projectx_scalping::ScalpingEngine;
 use projectx_verification::VerificationEngine;
 use projectx_vision::VisionEngine;
 use serde_json::json;
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -115,6 +116,8 @@ fn core_loop(
     let ocr = OcrEngine::new();
     let mut ai = AiEngine::new(&settings, paths.ai_worker_script())?;
     let _ = ai.start_worker();
+    let ai_device = ai.status().device.clone();
+    let ai_shared = Arc::new(Mutex::new(ai));
     let mut execution = ExecutionEngine::new(!cfg!(windows));
     let mut scalping = ScalpingEngine::from_settings(&settings);
     let positions = PositionManager::new();
@@ -131,7 +134,7 @@ fn core_loop(
     runtime.set_module(
         "ai",
         ModuleStatus::Ready,
-        format!("device={}", ai.status().device),
+        format!("device={}", ai_device),
     );
 
     let mut last_ui = Instant::now();
@@ -139,6 +142,13 @@ fn core_loop(
     let mut last_click_failed = false;
     let ai_busy = Arc::new(AtomicBool::new(false));
     let ai_decision_tx = bus.sender();
+    struct PendingLiveExecution {
+        action: projectx_configuration::ProposedAction,
+        signal_label: String,
+    }
+    let mut pending_live_execution: Option<PendingLiveExecution> = None;
+    let mut pending_ai_actions: Option<Vec<projectx_configuration::ProposedAction>> = None;
+    let mut pending_ai_id: Option<Uuid> = None;
 
     info!("CORE loop online");
 
@@ -168,11 +178,18 @@ fn core_loop(
                     runtime.write().run_state = SystemRunState::Stopped;
                     runtime.write().status_line =
                         "STOPPED — new actions halted; positions left untouched".into();
+                    pending_live_execution = None;
+                    pending_ai_actions = None;
+                    pending_ai_id = None;
                 }
                 SystemEvent::AiDecision(decision) => {
                     recovery.note_ai_ok();
+                    let decision_id = decision.id;
+                    let proposed_actions = decision.proposed_actions.clone();
                     memory.save_ai_decision(&decision)?;
                     runtime.write().last_ai = Some(*decision);
+                    pending_ai_actions = Some(proposed_actions);
+                    pending_ai_id = Some(decision_id);
                     ai_busy.store(false, Ordering::SeqCst);
                     runtime.set_module("ai", ModuleStatus::Ready, "decision received");
                 }
@@ -200,6 +217,7 @@ fn core_loop(
                     if approved {
                         runtime.write().status_line = "LIVE action approved".into();
                     } else {
+                        pending_live_execution = None;
                         runtime.write().status_line = "LIVE action denied".into();
                     }
                 }
@@ -239,7 +257,12 @@ fn core_loop(
             latency.record("capture", snap.capture_ms);
 
             let regions = vision.regions().read().clone();
-            let ocr_ms = ocr.enrich(&mut snap, &image, &regions)?;
+            let ocr_ms = ocr.enrich(
+                &mut snap,
+                &image,
+                &regions,
+                /* allow_fixture_hints */ !cfg!(windows),
+            )?;
             latency.record("ocr", ocr_ms);
             runtime.set_module("ocr", ModuleStatus::Ready, format!("{ocr_ms}ms"));
 
@@ -299,14 +322,40 @@ fn core_loop(
                     vision.invalidate_regions();
                 }
                 if plan.restart_ai_worker {
-                    ai.shutdown();
-                    let _ = ai.start_worker();
+                    let mut guard = ai_shared.lock();
+                    guard.shutdown();
+                    let _ = guard.start_worker();
                 }
                 runtime.set_module("recovery", ModuleStatus::Degraded, plan.error.code.clone());
             } else {
                 runtime.set_module("recovery", ModuleStatus::Ready, "ok");
                 // Clear transient click failure after a clean cycle.
                 last_click_failed = false;
+            }
+
+            // Resume a previously approved LIVE action (so user Y/N doesn't
+            // only change UI text, but also continues execution).
+            if !runtime.read().halt_trading && !runtime.read().live_auth_pending {
+                if let Some(pending) = pending_live_execution.take() {
+                    let mode_now = runtime.read().work_mode;
+                    if matches!(mode_now, WorkMode::Live) {
+                        maybe_execute_trade(
+                            &runtime,
+                            &memory,
+                            &positions,
+                            &mut execution,
+                            &mut vision,
+                            &ocr,
+                            &pending.action,
+                            &pending.signal_label,
+                            &snap,
+                            &mut last_click_failed,
+                            mode_now,
+                        )?;
+                    } else {
+                        pending_live_execution = Some(pending);
+                    }
+                }
             }
 
             // Scalping path — independent of AI latency.
@@ -328,28 +377,97 @@ fn core_loop(
                 let signal = scalping.evaluate(&snap);
                 runtime.set_module("scalping", ModuleStatus::Ready, format!("{signal:?}"));
                 if let Some(action) = scalping.signal_to_action(&signal) {
-                    maybe_execute_trade(
-                        &runtime,
-                        &memory,
-                        &positions,
-                        &mut execution,
-                        &mut vision,
-                        &ocr,
-                        &action,
-                        &signal,
-                        &snap,
-                        &mut last_click_failed,
-                        mode,
-                    )?;
+                    let signal_label = format!("{signal:?}");
+                    let need_auth = mode == WorkMode::Live
+                        && runtime.read().settings.safety.live_requires_authorization
+                        && action.requires_live_auth;
+                    if need_auth {
+                        runtime.write().live_auth_pending = true;
+                        runtime.write().pending_live_summary = format!("{action:?}");
+                        runtime.write().status_line = "Waiting for LIVE authorization (Y/N)".into();
+                        if pending_live_execution.is_none() {
+                            pending_live_execution = Some(PendingLiveExecution {
+                                action: action.clone(),
+                                signal_label: signal_label.clone(),
+                            });
+                        }
+                    } else {
+                        maybe_execute_trade(
+                            &runtime,
+                            &memory,
+                            &positions,
+                            &mut execution,
+                            &mut vision,
+                            &ocr,
+                            &action,
+                            &signal_label,
+                            &snap,
+                            &mut last_click_failed,
+                            mode,
+                        )?;
+                    }
                 }
             } else if style == TradeStyle::Scalping {
                 let _ = scalping.evaluate(&snap);
                 runtime.set_module("scalping", ModuleStatus::Ready, "analysis-only / halted");
             }
 
+            // Execute pending AI-proposed actions in LONGER TRADE mode.
+            if !halt
+                && style == TradeStyle::LongerTrade
+                && matches!(mode, WorkMode::Demo | WorkMode::Live)
+                && pending_ai_actions.is_some()
+            {
+                let last_ai = runtime.read().last_ai.clone();
+                if let (Some(last_ai), Some(pending_id)) = (last_ai, pending_ai_id) {
+                    if last_ai.id == pending_id && !last_ai.stale {
+                        let actions = pending_ai_actions.take().unwrap_or_default();
+                        let actionable = actions.into_iter().find(|a| {
+                            matches!(
+                                a.action_type,
+                                ActionType::OpenBuy | ActionType::OpenSell | ActionType::ClosePosition
+                            )
+                        });
+                        if let Some(action) = actionable {
+                            let need_auth = mode == WorkMode::Live
+                                && runtime.read().settings.safety.live_requires_authorization
+                                && action.requires_live_auth;
+                            if need_auth {
+                                runtime.write().live_auth_pending = true;
+                                runtime.write().pending_live_summary = format!("{action:?}");
+                                runtime.write().status_line =
+                                    "Waiting for LIVE authorization (Y/N)".into();
+                                pending_live_execution = Some(PendingLiveExecution {
+                                    action: action.clone(),
+                                    signal_label: "ai".into(),
+                                });
+                            } else {
+                                let ai_label = "ai";
+                                maybe_execute_trade(
+                                    &runtime,
+                                    &memory,
+                                    &positions,
+                                    &mut execution,
+                                    &mut vision,
+                                    &ocr,
+                                    &action,
+                                    ai_label,
+                                    &snap,
+                                    &mut last_click_failed,
+                                    mode,
+                                )?;
+                            }
+                        } else {
+                            // Only chart/drawing/no-op actions proposed => nothing to execute.
+                            pending_ai_actions = None;
+                        }
+                    }
+                }
+            }
+
             // Longer-trade / analysis: request AI off-thread if idle.
             if matches!(style, TradeStyle::LongerTrade) || mode == WorkMode::Analysis {
-                if !ai_busy.load(Ordering::SeqCst) {
+                if pending_ai_actions.is_none() && !ai_busy.load(Ordering::SeqCst) {
                     ai_busy.store(true, Ordering::SeqCst);
                     runtime.set_module("ai", ModuleStatus::Busy, "reasoning");
                     let ctx = memory.build_ai_context()?;
@@ -380,24 +498,18 @@ fn core_loop(
                     let mode_copy = mode;
                     let tx = ai_decision_tx.clone();
                     let busy = ai_busy.clone();
+                    let ai_shared_clone = ai_shared.clone();
                     // Targeted crop only — never force full-screen AI each tick.
                     let crop = regions
                         .rect(projectx_vision::RegionRole::Chart)
                         .and_then(|r| crop_image(&image, &r));
-                    // AI engine is not Sync for worker stdin; use offline-safe snapshot via separate engine clone path.
-                    // We call reason on a short-lived request using the shared process through a dedicated helper thread
-                    // that owns a oneshot-style queue. For process safety, invoke synchronously with timeout budget
-                    // only when stub/offline; otherwise spawn and leave fast loop free by using try_lock pattern.
-                    let ai_settings = runtime.read().settings.clone();
-                    let worker_script = paths.ai_worker_script();
                     thread::Builder::new()
                         .name("projectx-ai".into())
                         .spawn(move || {
-                            let result = (|| -> Result<_> {
-                                let mut eng = AiEngine::new(&ai_settings, worker_script)?;
-                                let _ = eng.start_worker();
-                                eng.reason(&prompt, ctx, vision_summary, crop.as_ref(), mode_copy)
-                            })();
+                            let result = {
+                                let mut guard = ai_shared_clone.lock();
+                                guard.reason(&prompt, ctx, vision_summary, crop.as_ref(), mode_copy)
+                            };
                             match result {
                                 Ok(decision) => {
                                     let _ = tx.send(SystemEvent::AiDecision(Box::new(decision)));
@@ -426,7 +538,7 @@ fn core_loop(
         thread::sleep(Duration::from_millis(16));
     }
 
-    ai.shutdown();
+    ai_shared.lock().shutdown();
     info!("CORE loop stopped");
     Ok(())
 }
@@ -519,7 +631,7 @@ fn maybe_execute_trade(
     vision: &mut VisionEngine,
     ocr: &OcrEngine,
     action: &projectx_configuration::ProposedAction,
-    signal: &ScalpSignal,
+    signal_label: &str,
     before: &projectx_configuration::ScreenSnapshot,
     last_click_failed: &mut bool,
     mode: WorkMode,
@@ -527,21 +639,12 @@ fn maybe_execute_trade(
     if mode == WorkMode::Analysis {
         return Ok(());
     }
-    if mode == WorkMode::Live {
-        if runtime.read().settings.safety.live_requires_authorization {
-            runtime.write().live_auth_pending = true;
-            runtime.write().pending_live_summary = format!("{action:?}");
-            runtime.write().status_line = "Waiting for LIVE authorization (Y/N)".into();
-            // Do not execute until approved via event; simplified: skip now.
-            return Ok(());
-        }
-    }
     if before.account_mode == projectx_configuration::AccountMode::Live && mode == WorkMode::Demo {
         warn!("screen shows LIVE but mode is DEMO — refusing trade");
         return Ok(());
     }
 
-    let fingerprint = format!("{:?}-{:?}", action.action_type, signal);
+    let fingerprint = format!("{:?}-{}", action.action_type, signal_label);
     if !positions.begin_action(&fingerprint) {
         return Ok(());
     }
@@ -586,7 +689,7 @@ fn maybe_execute_trade(
     let res = execution.click_element("scalping", &el.region)?;
     memory.record_action(
         &format!("{:?}", action.action_type),
-        &json!({"signal": format!("{signal:?}")}),
+        &json!({"signal": signal_label}),
         &res.detail,
         false,
     )?;
@@ -595,7 +698,12 @@ fn maybe_execute_trade(
     thread::sleep(Duration::from_millis(350));
     let (mut after, image) = vision.observe()?;
     let regions = vision.regions().read().clone();
-    let _ = ocr.enrich(&mut after, &image, &regions)?;
+    let _ = ocr.enrich(
+        &mut after,
+        &image,
+        &regions,
+        /* allow_fixture_hints */ !cfg!(windows),
+    )?;
     let verification = match action.action_type {
         ActionType::OpenBuy => VerificationEngine::verify_open(before, &after, TradeSide::Buy),
         ActionType::OpenSell => VerificationEngine::verify_open(before, &after, TradeSide::Sell),

@@ -63,7 +63,7 @@ if errorlevel 1 (
   echo [INFO] Rust not found. Installing rustup...
   curl -sSf -o "%TEMP%\rustup-init.exe" https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe
   if exist "%TEMP%\rustup-init.exe" (
-    "%TEMP%\rustup-init.exe" -y --default-toolchain 1.85.0
+    "%TEMP%\rustup-init.exe" -y --default-toolchain stable
     set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
   ) else (
     echo FAIL: could not download rustup-init.exe

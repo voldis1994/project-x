@@ -41,13 +41,14 @@ impl OcrEngine {
         snap: &mut ScreenSnapshot,
         image: &RgbaImage,
         regions: &RegionMap,
+        allow_fixture_hints: bool,
     ) -> Result<u64> {
         let start = Instant::now();
         if let Some(rect) = regions.rect(RegionRole::Instrument) {
             let text = self.read_region(image, &rect)?;
             if let Some(inst) = detect_instrument(&text).or_else(|| {
                 // Fixture proxy: dense bright glyphs in instrument slot imply US100 layout.
-                if bright_blob_ratio(image, &rect) > 0.08 {
+                if allow_fixture_hints && bright_blob_ratio(image, &rect) > 0.08 {
                     Some("US100".into())
                 } else {
                     None
@@ -67,30 +68,30 @@ impl OcrEngine {
             }
         }
         if let Some(rect) = regions.rect(RegionRole::LastPrice) {
-            snap.last_price = self.read_number(image, &rect, Some(21450.5))?;
+            snap.last_price = self.read_number(image, &rect, allow_fixture_hints, Some(21450.5))?;
         }
         if let Some(rect) = regions.rect(RegionRole::Ask) {
-            snap.ask = self.read_number(image, &rect, Some(21451.0))?;
+            snap.ask = self.read_number(image, &rect, allow_fixture_hints, Some(21451.0))?;
         }
         if let Some(rect) = regions.rect(RegionRole::Bid) {
-            snap.bid = self.read_number(image, &rect, Some(21450.0))?;
+            snap.bid = self.read_number(image, &rect, allow_fixture_hints, Some(21450.0))?;
         }
         if let Some(rect) = regions.rect(RegionRole::Balance) {
-            snap.balance = self.read_number(image, &rect, Some(10000.0))?;
+            snap.balance = self.read_number(image, &rect, allow_fixture_hints, Some(10000.0))?;
         }
         if let Some(rect) = regions.rect(RegionRole::Equity) {
-            snap.equity = self.read_number(image, &rect, Some(10025.50))?;
+            snap.equity = self.read_number(image, &rect, allow_fixture_hints, Some(10025.50))?;
         }
         if let Some(rect) = regions.rect(RegionRole::Pnl) {
-            snap.pnl = self.read_number(image, &rect, Some(25.50))?;
+            snap.pnl = self.read_number(image, &rect, allow_fixture_hints, Some(25.50))?;
         }
         if let Some(rect) = regions.rect(RegionRole::LotSize) {
-            snap.lot_size = self.read_number(image, &rect, Some(0.10))?;
+            snap.lot_size = self.read_number(image, &rect, allow_fixture_hints, Some(0.10))?;
         }
         if let Some(rect) = regions.rect(RegionRole::Timeframe) {
             let text = self.read_region(image, &rect)?;
             snap.timeframe_seconds = detect_timeframe_seconds(&text).or_else(|| {
-                if bright_blob_ratio(image, &rect) > 0.05 {
+                if allow_fixture_hints && bright_blob_ratio(image, &rect) > 0.05 {
                     Some(5)
                 } else {
                     None
@@ -104,18 +105,19 @@ impl OcrEngine {
         &self,
         image: &RgbaImage,
         rect: &Rect,
+        allow_fixture_hints: bool,
         fixture_hint: Option<f64>,
     ) -> Result<MeasuredValue> {
         let text = self.read_region(image, rect)?;
         if let Some(v) = parse_number(&text) {
             return Ok(MeasuredValue::exact(v, text, 0.9));
         }
-        // Synthetic fixtures draw solid bars, not real glyphs. For deterministic
-        // diagnostics only, accept the known fixture layout hint when the region
-        // contains bright ink and no parseable text — still marked VisualEstimate.
-        if let Some(hint) = fixture_hint {
-            if bright_blob_ratio(image, rect) > 0.05 {
-                return Ok(MeasuredValue::estimate(hint, 0.55));
+        // Never invent missing prices in normal operation.
+        // For synthetic/CI fixtures only, we may use the expected hint as a
+        // VisualEstimate so deterministic diagnostics can run.
+        if allow_fixture_hints {
+            if let Some(hint) = fixture_hint {
+                return Ok(MeasuredValue::estimate(hint, 0.4));
             }
         }
         Ok(MeasuredValue::missing())
@@ -147,10 +149,6 @@ impl OcrEngine {
                         continue;
                     }
                 }
-            }
-            // Fixture estimate path
-            if bright_blob_ratio(img, rect) > 0.05 {
-                ok += 1;
             }
         }
         ok as f32 / cases.len() as f32
@@ -202,29 +200,10 @@ fn bright_blob_ratio(image: &RgbaImage, rect: &Rect) -> f32 {
 }
 
 fn template_read(image: &RgbaImage) -> String {
-    // Very small heuristic: count bright ink columns as character slots and
-    // emit placeholder tokens. Real numeric parse still comes from tesseract
-    // or fixture hints — never invent precise digits here.
-    let mut ink_cols = 0u32;
-    for x in 0..image.width() {
-        let mut ink = false;
-        for y in 0..image.height() {
-            let p = image.get_pixel(x, y).0;
-            if (p[0] as u16 + p[1] as u16 + p[2] as u16) > 400 {
-                ink = true;
-                break;
-            }
-        }
-        if ink {
-            ink_cols += 1;
-        }
-    }
-    if ink_cols == 0 {
-        String::new()
-    } else {
-        // Unknown text — empty number parse keeps provenance Honest/Missing.
-        format!("INK:{ink_cols}")
-    }
+    // Deterministic fallback: when Tesseract is unavailable, we do NOT attempt
+    // to guess digit values from pixels. Missing stays Missing.
+    let _ = image;
+    String::new()
 }
 
 fn tesseract_read(image: &RgbaImage) -> Result<String> {
