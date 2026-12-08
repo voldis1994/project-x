@@ -121,11 +121,13 @@ impl ScreenCapturer for NullCapturer {
 mod windows_capture {
     use super::*;
     use std::ptr;
+    use std::sync::Mutex;
 
-    /// Best-effort GDI BitBlt capture. Prefer WGC/DXGI when available at runtime.
+    /// Best-effort GDI BitBlt capture. Prefers the Capital.com window when found.
     pub struct WindowsCapturer {
-        width: i32,
-        height: i32,
+        screen_w: i32,
+        screen_h: i32,
+        last_hwnd: Mutex<isize>,
     }
 
     impl WindowsCapturer {
@@ -147,7 +149,11 @@ mod windows_capture {
                 if width <= 0 || height <= 0 {
                     bail!("invalid screen size");
                 }
-                Ok(Self { width, height })
+                Ok(Self {
+                    screen_w: width,
+                    screen_h: height,
+                    last_hwnd: Mutex::new(0),
+                })
             }
         }
     }
@@ -159,29 +165,51 @@ mod windows_capture {
 
             let start = Instant::now();
             unsafe {
-                let hdc_screen = GetDC(ptr::null_mut());
-                if hdc_screen.is_null() {
+                let hwnd = crate::workspace::find_capital_hwnd()
+                    .map(|h| h as windows_sys::Win32::Foundation::HWND)
+                    .unwrap_or(ptr::null_mut());
+                let (src_dc, width, height, origin_x, origin_y, release_hwnd) = if !hwnd.is_null() {
+                    let mut rect = windows_sys::Win32::Foundation::RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect);
+                    let mut tl = windows_sys::Win32::Foundation::POINT {
+                        x: rect.left,
+                        y: rect.top,
+                    };
+                    windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut tl);
+                    let w = (rect.right - rect.left).max(1);
+                    let h = (rect.bottom - rect.top).max(1);
+                    if let Ok(mut slot) = self.last_hwnd.lock() {
+                        *slot = hwnd as isize;
+                    }
+                    let dc = GetDC(hwnd);
+                    (dc, w, h, tl.x, tl.y, hwnd)
+                } else {
+                    let dc = GetDC(ptr::null_mut());
+                    (dc, self.screen_w, self.screen_h, 0, 0, ptr::null_mut())
+                };
+                if src_dc.is_null() {
                     bail!("GetDC failed");
                 }
-                let hdc_mem = CreateCompatibleDC(hdc_screen);
-                let hbmp = CreateCompatibleBitmap(hdc_screen, self.width, self.height);
+                let hdc_mem = CreateCompatibleDC(src_dc);
+                let hbmp = CreateCompatibleBitmap(src_dc, width, height);
                 let old = SelectObject(hdc_mem, hbmp as _);
-                BitBlt(
-                    hdc_mem,
-                    0,
-                    0,
-                    self.width,
-                    self.height,
-                    hdc_screen,
-                    0,
-                    0,
-                    SRCCOPY,
-                );
+                // Window DC BitBlt from (0,0); desktop uses absolute origin already via screen DC.
+                let (sx, sy) = if release_hwnd.is_null() {
+                    (origin_x, origin_y)
+                } else {
+                    (0, 0)
+                };
+                BitBlt(hdc_mem, 0, 0, width, height, src_dc, sx, sy, SRCCOPY);
                 let mut bmi = BITMAPINFO {
                     bmiHeader: BITMAPINFOHEADER {
                         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: self.width,
-                        biHeight: -self.height, // top-down
+                        biWidth: width,
+                        biHeight: -height, // top-down
                         biPlanes: 1,
                         biBitCount: 32,
                         biCompression: BI_RGB,
@@ -198,12 +226,12 @@ mod windows_capture {
                         rgbReserved: 0,
                     }],
                 };
-                let mut buffer = vec![0u8; (self.width * self.height * 4) as usize];
+                let mut buffer = vec![0u8; (width * height * 4) as usize];
                 let got = GetDIBits(
                     hdc_mem,
                     hbmp,
                     0,
-                    self.height as u32,
+                    height as u32,
                     buffer.as_mut_ptr() as *mut _,
                     &mut bmi,
                     DIB_RGB_COLORS,
@@ -211,7 +239,7 @@ mod windows_capture {
                 SelectObject(hdc_mem, old);
                 DeleteObject(hbmp as _);
                 DeleteDC(hdc_mem);
-                ReleaseDC(ptr::null_mut() as HWND, hdc_screen);
+                ReleaseDC(release_hwnd as HWND, src_dc);
                 if got == 0 {
                     bail!("GetDIBits failed");
                 }
@@ -219,16 +247,18 @@ mod windows_capture {
                 for chunk in buffer.as_chunks_mut::<4>().0 {
                     chunk.swap(0, 2);
                 }
-                let image = ImageBuffer::<Rgba<u8>, _>::from_raw(
-                    self.width as u32,
-                    self.height as u32,
-                    buffer,
-                )
-                .context("create image buffer")?;
+                let image =
+                    ImageBuffer::<Rgba<u8>, _>::from_raw(width as u32, height as u32, buffer)
+                        .context("create image buffer")?;
+                let backend = if release_hwnd.is_null() {
+                    "gdi-bitblt-screen"
+                } else {
+                    "gdi-bitblt-capital-window"
+                };
                 Ok(Frame {
                     image,
                     capture_ms: start.elapsed().as_millis() as u64,
-                    backend: "gdi-bitblt".into(),
+                    backend: backend.into(),
                 })
             }
         }

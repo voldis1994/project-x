@@ -18,6 +18,8 @@ if exist "ai_worker\.venv\Scripts\python.exe" (
 )
 
 set RUST_LOG=info
+echo Opening agent Capital.com workspace (dedicated browser profile)...
+"target\release\projectx.exe" open-workspace
 echo Starting PROJECT X — single entrypoint launches all modules...
 "target\release\projectx.exe" run
 exit /b %ERRORLEVEL%

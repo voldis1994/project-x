@@ -80,7 +80,7 @@ impl Orchestrator {
             })?;
 
         // UI on main thread (terminal).
-        let initial = self.runtime.read().to_ui(&mut System::new());
+        let initial = self.runtime.write().build_ui_state(&mut System::new());
         let ui_result = run_ui(ui_rx, cmd_tx, initial);
         self.stop_flag.store(true, Ordering::SeqCst);
         self.bus.emit(SystemEvent::StopRequested);
@@ -165,8 +165,52 @@ fn core_loop(
             match ev {
                 SystemEvent::StartRequested => {
                     running = true;
-                    runtime.write().run_state = SystemRunState::Running;
-                    runtime.write().status_line = "Running".into();
+                    {
+                        let mut g = runtime.write();
+                        g.run_state = SystemRunState::Running;
+                        g.halt_trading = false;
+                        g.errors.clear();
+                        g.status_line =
+                            "Running — opening agent Capital.com workspace if needed…".into();
+                    }
+                    recovery.note_ocr_ok();
+                    vision.invalidate_regions();
+                    let mode_now = runtime.read().work_mode;
+                    let settings_now = runtime.read().settings.clone();
+                    match projectx_vision::ensure_capital_workspace(&paths, &settings_now, mode_now)
+                    {
+                        Ok(launch) => {
+                            runtime.write().status_line = if launch.already_open {
+                                "Running — Capital.com workspace window found".into()
+                            } else {
+                                format!(
+                                    "Running — opened agent workspace via {} ({})",
+                                    launch.browser, launch.url
+                                )
+                            };
+                            runtime.set_module(
+                                "vision",
+                                ModuleStatus::Ready,
+                                if launch.already_open {
+                                    "workspace open"
+                                } else {
+                                    "workspace launched"
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            warn!(error = %e, "failed to open Capital.com workspace");
+                            runtime.write().status_line = format!(
+                                "Running — workspace open failed: {e} (will keep scanning)"
+                            );
+                            runtime.set_module(
+                                "vision",
+                                ModuleStatus::Degraded,
+                                "workspace launch failed",
+                            );
+                        }
+                    }
+                    runtime.set_module("core", ModuleStatus::Ready, "running");
                 }
                 SystemEvent::StopRequested => {
                     // STOP halts new actions; does NOT close positions.
@@ -300,8 +344,32 @@ fn core_loop(
                 format!("broker={}", positions.state().broker_positions.len()),
             );
 
-            // Recovery diagnosis (non-blocking).
+            // Recovery diagnosis (non-blocking). Keep observing even when OCR is blind.
             let ocr_missing = snap.last_price.value.is_none() && snap.instrument.is_none();
+            runtime.write().ocr_accuracy = if ocr.tesseract_available() {
+                format!("tesseract / miss={}", ocr_missing)
+            } else {
+                format!("glyph-local / miss={}", ocr_missing)
+            };
+            if !ocr_missing {
+                recovery.note_ocr_ok();
+                if runtime.read().halt_trading {
+                    // Prices readable again — allow trading path (LIVE still needs auth).
+                    runtime.write().halt_trading = false;
+                    runtime.write().status_line = "OCR recovered — trading halt cleared".into();
+                    runtime.write().run_state = SystemRunState::Running;
+                }
+                runtime.set_module("ocr", ModuleStatus::Ready, ocr.backend_label());
+            } else {
+                runtime.set_module(
+                    "ocr",
+                    ModuleStatus::Degraded,
+                    format!(
+                        "{} — waiting for readable instrument/price",
+                        ocr.backend_label()
+                    ),
+                );
+            }
             if let Some(plan) = recovery.diagnose(
                 Some(&snap),
                 true,
@@ -310,10 +378,34 @@ fn core_loop(
                 ocr_missing,
             ) {
                 memory.record_error(&plan.error)?;
-                runtime.write().errors.push(plan.error.clone());
-                runtime.write().halt_trading = plan.halt_trading;
-                runtime.write().status_line =
-                    format!("{} — {}", plan.error.code, plan.error.message);
+                {
+                    let mut g = runtime.write();
+                    g.errors.push(plan.error.clone());
+                    if g.errors.len() > 12 {
+                        let n = g.errors.len() - 12;
+                        g.errors.drain(0..n);
+                    }
+                    g.halt_trading = plan.halt_trading;
+                    // Faulted = still observing; Stopped is only for explicit STOP.
+                    if running {
+                        g.run_state = SystemRunState::Faulted;
+                    }
+                    g.status_line = format!("{} — {}", plan.error.code, plan.error.message);
+                }
+                if plan.fault == projectx_recovery::FaultKind::MissingWindow {
+                    let mode_now = runtime.read().work_mode;
+                    let settings_now = runtime.read().settings.clone();
+                    match projectx_vision::ensure_capital_workspace(&paths, &settings_now, mode_now)
+                    {
+                        Ok(launch) => {
+                            runtime.write().status_line = format!(
+                                "missingwindow — auto-opened agent workspace ({})",
+                                launch.browser
+                            );
+                        }
+                        Err(e) => warn!(error = %e, "auto-open Capital.com workspace failed"),
+                    }
+                }
                 if plan.invalidate_regions {
                     vision.invalidate_regions();
                 }
@@ -602,14 +694,19 @@ fn core_loop(
         }
 
         if last_ui.elapsed() >= Duration::from_millis(settings.ui.refresh_ms.max(100)) {
-            let view = runtime.read().to_ui(&mut sys);
+            let view = runtime.write().build_ui_state(&mut sys);
             if ui_tx.send(view).is_err() {
                 break;
             }
             last_ui = Instant::now();
         }
 
-        thread::sleep(Duration::from_millis(16));
+        // Idle: do not spin the CPU. Running: ~60 Hz observe budget.
+        if running {
+            thread::sleep(Duration::from_millis(16));
+        } else {
+            thread::sleep(Duration::from_millis(80));
+        }
     }
 
     ai_shared.lock().shutdown();

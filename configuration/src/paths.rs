@@ -55,6 +55,11 @@ impl ProjectPaths {
     pub fn diagnostics_report(&self) -> PathBuf {
         self.reports_dir.join("diagnostics_latest.json")
     }
+
+    /// Dedicated browser profile for the agent's Capital.com workspace window.
+    pub fn browser_profile_dir(&self, dirname: &str) -> PathBuf {
+        self.data_dir.join(dirname)
+    }
 }
 
 /// Ensure required directories exist without deleting existing user data.

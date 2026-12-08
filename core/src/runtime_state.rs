@@ -27,6 +27,8 @@ pub struct RuntimeSnapshot {
     pub live_auth_pending: bool,
     pub pending_live_summary: String,
     pub status_line: String,
+    pub cpu_ema: f32,
+    pub cpu_samples: u32,
 }
 
 impl RuntimeSnapshot {
@@ -58,14 +60,25 @@ impl RuntimeSnapshot {
             halt_trading: false,
             live_auth_pending: false,
             pending_live_summary: String::new(),
-            status_line: "Stopped".into(),
+            status_line: "Stopped — press F1 to start reading Capital.com".into(),
+            cpu_ema: 0.0,
+            cpu_samples: 0,
         }
     }
 
-    pub fn to_ui(&self, sys: &mut System) -> UiViewState {
+    pub fn build_ui_state(&mut self, sys: &mut System) -> UiViewState {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
-        let cpu = sys.global_cpu_usage();
+        let raw = sys.global_cpu_usage();
+        // sysinfo first sample is often meaningless (0 or 100) — warm up EMA.
+        let cpu = if self.cpu_samples < 2 {
+            self.cpu_samples = self.cpu_samples.saturating_add(1);
+            self.cpu_ema = raw.clamp(0.0, 100.0);
+            0.0
+        } else {
+            self.cpu_ema = self.cpu_ema * 0.75 + raw.clamp(0.0, 100.0) * 0.25;
+            self.cpu_ema
+        };
         let ram = if sys.total_memory() > 0 {
             (sys.used_memory() as f32 / sys.total_memory() as f32) * 100.0
         } else {
