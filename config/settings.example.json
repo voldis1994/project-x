@@ -53,8 +53,8 @@
   "workspace": {
     "auto_open_capital": true,
     "profile_dirname": "browser-profile/projectx-capital",
-    "demo_url": "https://platform.capital.com/",
-    "live_url": "https://platform.capital.com/",
+    "demo_url": "https://capital.com/trading/platform",
+    "live_url": "https://capital.com/trading/platform",
     "browser": "auto",
     "window_marker": "PROJECT-X-CAPITAL-WORKSPACE"
   }
