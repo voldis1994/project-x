@@ -137,11 +137,11 @@ mod windows_capture {
                 }
                 let width = windows_sys::Win32::Graphics::Gdi::GetDeviceCaps(
                     hdc,
-                    windows_sys::Win32::Graphics::Gdi::HORZRES,
+                    windows_sys::Win32::Graphics::Gdi::HORZRES as i32,
                 );
                 let height = windows_sys::Win32::Graphics::Gdi::GetDeviceCaps(
                     hdc,
-                    windows_sys::Win32::Graphics::Gdi::VERTRES,
+                    windows_sys::Win32::Graphics::Gdi::VERTRES as i32,
                 );
                 windows_sys::Win32::Graphics::Gdi::ReleaseDC(ptr::null_mut(), hdc);
                 if width <= 0 || height <= 0 {
@@ -191,7 +191,12 @@ mod windows_capture {
                         biClrUsed: 0,
                         biClrImportant: 0,
                     },
-                    bmiColors: [Default::default()],
+                    bmiColors: [RGBQUAD {
+                        rgbBlue: 0,
+                        rgbGreen: 0,
+                        rgbRed: 0,
+                        rgbReserved: 0,
+                    }],
                 };
                 let mut buffer = vec![0u8; (self.width * self.height * 4) as usize];
                 let got = GetDIBits(
