@@ -106,11 +106,13 @@ fn main() -> Result<()> {
                     projectx_configuration::WorkMode::Analysis
                 }
             };
-            let launch = projectx_vision::ensure_capital_workspace(&paths, &settings, mode)?;
+            let launch =
+                projectx_vision::ensure_capital_workspace_ex(&paths, &settings, mode, true)?;
             println!("browser={}", launch.browser);
             println!("profile={}", launch.profile_dir.display());
             println!("url={}", launch.url);
             println!("already_open={}", launch.already_open);
+            println!("Look for a new Edge/Chrome window titled Capital.com");
             Ok(())
         }
         Commands::Run => {

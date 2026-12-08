@@ -199,26 +199,20 @@ fn core_loop(
                     vision.invalidate_regions();
                     let mode_now = runtime.read().work_mode;
                     let settings_now = runtime.read().settings.clone();
-                    match projectx_vision::ensure_capital_workspace(&paths, &settings_now, mode_now)
-                    {
+                    // Force open on START so we never skip launch because the TUI title
+                    // was mistaken for Capital.com (historical bug).
+                    match projectx_vision::ensure_capital_workspace_ex(
+                        &paths,
+                        &settings_now,
+                        mode_now,
+                        true,
+                    ) {
                         Ok(launch) => {
-                            runtime.write().status_line = if launch.already_open {
-                                "Running — Capital.com workspace window found".into()
-                            } else {
-                                format!(
-                                    "Running — opened agent workspace via {} ({})",
-                                    launch.browser, launch.url
-                                )
-                            };
-                            runtime.set_module(
-                                "vision",
-                                ModuleStatus::Ready,
-                                if launch.already_open {
-                                    "workspace open"
-                                } else {
-                                    "workspace launched"
-                                },
+                            runtime.write().status_line = format!(
+                                "Running — Capital.com via {} → {} (new browser window)",
+                                launch.browser, launch.url
                             );
+                            runtime.set_module("vision", ModuleStatus::Ready, "workspace launched");
                         }
                         Err(e) => {
                             warn!(error = %e, "failed to open Capital.com workspace");
@@ -814,21 +808,18 @@ fn ingest_user_command(
 
     if lower.contains("open capital")
         || lower.contains("workspace")
+        || lower.contains("atver capital")
         || (lower.contains("atver") && lower.contains("capital"))
     {
         let paths = ProjectPaths::discover()?;
         let settings = runtime.read().settings.clone();
         let mode = runtime.read().work_mode;
-        match projectx_vision::ensure_capital_workspace(&paths, &settings, mode) {
+        // Always force-launch from typed /workspace — user asked for a visible browser.
+        match projectx_vision::ensure_capital_workspace_ex(&paths, &settings, mode, true) {
             Ok(launch) => {
                 runtime.write().status_line = format!(
-                    "Workspace: {} ({})",
-                    launch.browser,
-                    if launch.already_open {
-                        "already open"
-                    } else {
-                        "launched"
-                    }
+                    "Workspace launched via {} → {} (look for a new Edge/Chrome window)",
+                    launch.browser, launch.url
                 );
             }
             Err(e) => {
