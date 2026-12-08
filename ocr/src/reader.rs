@@ -71,8 +71,8 @@ impl OcrEngine {
                 Rect {
                     x: r.x,
                     y: r.y,
-                    width: r.width.min(420).max(120),
-                    height: r.height.min(48).max(24),
+                    width: r.width.clamp(120, 420),
+                    height: r.height.clamp(24, 48),
                 },
                 false,
             ));

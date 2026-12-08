@@ -55,9 +55,9 @@ fn normalize_number(raw: &str) -> Option<f64> {
 fn normalize_instrument_ocr(text: &str) -> String {
     let mut s = text.to_uppercase();
     s = s.replace('\u{00a0}', " ");
-    // Common Tesseract confusions near US100.
-    s = s.replace('O', "0").replace('О', "0"); // Latin O / Cyrillic O
-    s = s.replace('|', "1").replace('I', "1").replace('L', "1");
+    // Common Tesseract confusions near US100 (Latin O / Cyrillic O → 0; |/I/L → 1).
+    s = s.replace(['O', 'О'], "0");
+    s = s.replace(['|', 'I', 'L'], "1");
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
         .collect::<String>()
