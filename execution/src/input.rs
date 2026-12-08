@@ -152,9 +152,9 @@ mod windows_input {
             },
         };
         unsafe {
-            SendInput(1, &mut input, size_of::<INPUT>() as i32);
+            SendInput(1, &input, size_of::<INPUT>() as i32);
             input.Anonymous.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-            SendInput(1, &mut input, size_of::<INPUT>() as i32);
+            SendInput(1, &input, size_of::<INPUT>() as i32);
         }
         Ok(())
     }
@@ -162,7 +162,7 @@ mod windows_input {
     fn key_event(vk: u16, up: bool) -> Result<()> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
         let flags = if up { KEYEVENTF_KEYUP } else { 0 };
-        let mut input = INPUT {
+        let input = INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
@@ -175,7 +175,7 @@ mod windows_input {
             },
         };
         unsafe {
-            SendInput(1, &mut input, size_of::<INPUT>() as i32);
+            SendInput(1, &input, size_of::<INPUT>() as i32);
         }
         Ok(())
     }
