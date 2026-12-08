@@ -275,7 +275,11 @@ fn resolve_tesseract() -> Option<std::path::PathBuf> {
     let mut candidates = vec![std::path::PathBuf::from("tesseract")];
     if cfg!(windows) {
         if let Ok(pf) = std::env::var("ProgramFiles") {
-            candidates.push(std::path::PathBuf::from(pf).join("Tesseract-OCR").join("tesseract.exe"));
+            candidates.push(
+                std::path::PathBuf::from(pf)
+                    .join("Tesseract-OCR")
+                    .join("tesseract.exe"),
+            );
         }
         candidates.push(std::path::PathBuf::from(
             r"C:\Program Files\Tesseract-OCR\tesseract.exe",
