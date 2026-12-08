@@ -60,7 +60,7 @@ impl RuntimeSnapshot {
             halt_trading: false,
             live_auth_pending: false,
             pending_live_summary: String::new(),
-            status_line: "Stopped — press F1 to start reading Capital.com".into(),
+            status_line: "Stopped — press S to START (or type /start + Enter)".into(),
             cpu_ema: 0.0,
             cpu_samples: 0,
         }

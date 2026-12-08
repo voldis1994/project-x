@@ -1,7 +1,8 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use projectx_configuration::{ensure_dirs, ProjectPaths, Settings, APP_NAME};
 use projectx_core::Orchestrator;
+use std::fs::OpenOptions;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
@@ -26,13 +27,22 @@ enum Commands {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
-        .with_writer(std::io::stderr)
-        .init();
-
     let cli = Cli::parse();
-    match cli.command.unwrap_or(Commands::Run) {
+    let cmd = cli.command.unwrap_or(Commands::Run);
+
+    // TUI owns the terminal — never write tracing to stderr during `run`,
+    // or Windows CMD/Terminal garbles the panel and keys look dead.
+    match &cmd {
+        Commands::Run => init_file_logging()?,
+        _ => {
+            tracing_subscriber::fmt()
+                .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
+                .with_writer(std::io::stderr)
+                .init();
+        }
+    }
+
+    match cmd {
         Commands::Init => {
             let paths = ProjectPaths::discover()?;
             ensure_dirs(&paths)?;
@@ -105,15 +115,32 @@ fn main() -> Result<()> {
         }
         Commands::Run => {
             let orch = Orchestrator::bootstrap()?;
-            // Write PID for STOP.bat
             if let Ok(pid) = write_pid(orch.paths()) {
                 tracing::info!(pid, "wrote pid file");
             }
+            tracing::info!("TUI starting — logs go to logs/projectx.log (not the panel)");
             let result = orch.run();
             let _ = std::fs::remove_file(orch.paths().pid_file());
             result
         }
     }
+}
+
+fn init_file_logging() -> Result<()> {
+    let paths = ProjectPaths::discover().unwrap_or_else(|_| ProjectPaths::from_root(".".into()));
+    let _ = ensure_dirs(&paths);
+    let log_path = paths.logs_dir.join("projectx.log");
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .with_context(|| format!("open log {}", log_path.display()))?;
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(file))
+        .init();
+    Ok(())
 }
 
 fn write_pid(paths: &ProjectPaths) -> Result<u32> {
