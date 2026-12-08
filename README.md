@@ -41,7 +41,13 @@ START.bat
 
 `INSTALL.bat` ir atkārtoti palaižams: meklē jau lejupielādēto `OpenVINO/Qwen3-VL-8B-Instruct-int4-ov`, **neizdzēš** lietotāja modeļus, sagatavo vidi, kompilē un dzen sākotnējo diagnostiku.
 
-Modelis: https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
+**Modelis (obligāts LONGER TRADE / AI):**
+```bat
+FETCH_MODEL.bat
+```
+Lejupielādē uz `models\Qwen3-VL-8B-Instruct-int4-ov` (vai iestatiet `PROJECTX_MODEL_PATH`).  
+Avots: https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov  
+Bez modeļa ātrā vision/OCR/scalping joprojām var darboties; AI paliek `missing-model`.
 
 ## Vadība
 

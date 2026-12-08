@@ -41,7 +41,10 @@ impl AiEngine {
                 device: "uninitialized".into(),
                 model_path: model_path.as_ref().map(|p| p.display().to_string()),
                 last_error: if model_path.is_none() {
-                    Some("model not found locally".into())
+                    Some(
+                        "Qwen3-VL OpenVINO model not found — run FETCH_MODEL.bat or set PROJECTX_MODEL_PATH"
+                            .into(),
+                    )
                 } else {
                     None
                 },

@@ -982,11 +982,13 @@ dependencies = [
  "anyhow",
  "base64",
  "chrono",
+ "dirs",
  "image",
  "parking_lot",
  "projectx-configuration",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "uuid",
 ]

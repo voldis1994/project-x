@@ -57,7 +57,14 @@ fn main() -> Result<()> {
             println!("model_id={}", settings.ai.model_id);
             match projectx_reasoning::find_model(&settings.ai)? {
                 Some(m) => println!("model_found={} ({})", m.path.display(), m.source),
-                None => println!("model_found=NO"),
+                None => {
+                    println!("model_found=NO");
+                    println!("hint=run FETCH_MODEL.bat or place OpenVINO export under models\\Qwen3-VL-8B-Instruct-int4-ov");
+                    println!("url=https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov");
+                    for loc in projectx_reasoning::searched_locations(&settings.ai) {
+                        println!("searched={loc}");
+                    }
+                }
             }
             Ok(())
         }

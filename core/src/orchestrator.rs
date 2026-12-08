@@ -131,7 +131,18 @@ fn core_loop(
 
     set_all_ready(&runtime);
     runtime.set_module("memory", ModuleStatus::Ready, "sqlite open");
-    runtime.set_module("ai", ModuleStatus::Ready, format!("device={}", ai_device));
+    if ai_shared.lock().model_path().is_none() {
+        runtime.set_module(
+            "ai",
+            ModuleStatus::Degraded,
+            "Qwen3-VL missing — run FETCH_MODEL.bat",
+        );
+        runtime.write().status_line =
+            "AI model missing locally — run FETCH_MODEL.bat (scalping/OCR can still run)".into();
+        runtime.write().ocr_accuracy = "model=missing".into();
+    } else {
+        runtime.set_module("ai", ModuleStatus::Ready, format!("device={}", ai_device));
+    }
 
     let mut last_ui = Instant::now();
     let mut running = false;

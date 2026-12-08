@@ -8,5 +8,5 @@ mod model_find;
 mod protocol;
 
 pub use bridge::AiEngine;
-pub use model_find::{find_model, ModelLocation};
+pub use model_find::{find_model, searched_locations, ModelLocation};
 pub use protocol::{AiRequest, AiResponse, WorkerStatus};
