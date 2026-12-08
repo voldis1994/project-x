@@ -4,7 +4,9 @@ use projectx_configuration::{ActionType, ProposedAction, Rect};
 use serde::{Deserialize, Serialize};
 use std::thread;
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(not(windows))]
+use tracing::warn;
 
 pub trait InputBackend: Send {
     fn move_to(&mut self, x: i32, y: i32) -> Result<()>;
@@ -68,7 +70,7 @@ mod windows_input {
     impl InputBackend for WindowsBackend {
         fn move_to(&mut self, x: i32, y: i32) -> Result<()> {
             unsafe {
-                if windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCursorPos(x, y) == 0 {
+                if windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y) == 0 {
                     bail!("SetCursorPos failed");
                 }
             }
@@ -116,7 +118,7 @@ mod windows_input {
                     windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_WHEEL,
                     0,
                     0,
-                    (delta * 120) as u32,
+                    delta.saturating_mul(120),
                     0,
                 );
             }
