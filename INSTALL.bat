@@ -1,32 +1,29 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
-title PROJECT X — INSTALL
+title PROJECT X - INSTALL
 cd /d "%~dp0"
 
 echo ============================================
-echo  PROJECT X — LOCAL AI  INSTALLER
+echo  PROJECT X - LOCAL AI  INSTALLER
 echo ============================================
 echo.
+echo Log file: %CD%\logs\install.log
+if not exist "logs" mkdir logs
+echo ==== INSTALL %DATE% %TIME% ====>> "logs\install.log"
 
-REM --- Windows version check ---
-ver | findstr /I "Windows" >nul
-if errorlevel 1 (
-  echo FAIL: Windows required.
-  exit /b 1
-)
-echo [OK] Windows detected
-for /f "tokens=4-5 delims=. " %%i in ('ver') do set VERSION=%%i.%%j
-echo     version string: 
+REM --- Soft OS check (never hard-fail on locale ver strings) ---
+echo [OK] Running on:
 ver
+ver >> "logs\install.log"
 
 REM --- Architecture ---
-if /I not "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
-  echo FAIL: x64 required. Found %PROCESSOR_ARCHITECTURE%
-  exit /b 1
+if /I "%PROCESSOR_ARCHITECTURE%"=="x86" if not defined PROCESSOR_ARCHITEW6432 (
+  echo FAIL: x64 Windows required. Found 32-bit.
+  echo FAIL: 32-bit>> "logs\install.log"
+  goto :fail
 )
-echo [OK] Architecture AMD64
+echo [OK] Architecture %PROCESSOR_ARCHITECTURE%
 
-REM --- Hardware summary (no NVIDIA required) ---
 echo [INFO] Target profile: MSI Prestige 14 AI Evo / Intel Core Ultra / Intel GPU+NPU / 16GB
 echo [INFO] NVIDIA CUDA is NOT required
 
@@ -39,7 +36,7 @@ if not exist "logs" mkdir logs
 if not exist "models" mkdir models
 if not exist "tests\fixtures" mkdir tests\fixtures
 
-REM --- Locate Qwen3-VL OpenVINO model (never re-download if valid) ---
+REM --- Locate Qwen3-VL OpenVINO model ---
 set "MODEL_PATH="
 if defined PROJECTX_MODEL_PATH if exist "%PROJECTX_MODEL_PATH%" set "MODEL_PATH=%PROJECTX_MODEL_PATH%"
 if not defined MODEL_PATH if exist "data\runtime\model_path.txt" (
@@ -52,11 +49,6 @@ if not defined MODEL_PATH if exist "%USERPROFILE%\models\Qwen3-VL-8B-Instruct-in
 if not defined MODEL_PATH if exist "models\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=%CD%\models\Qwen3-VL-8B-Instruct-int4-ov"
 if not defined MODEL_PATH if exist "C:\Users\Public\Models\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=C:\Users\Public\Models\Qwen3-VL-8B-Instruct-int4-ov"
 if not defined MODEL_PATH if exist "%USERPROFILE%\Downloads\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=%USERPROFILE%\Downloads\Qwen3-VL-8B-Instruct-int4-ov"
-if not defined MODEL_PATH if exist "%USERPROFILE%\.cache\huggingface\hub\models--OpenVINO--Qwen3-VL-8B-Instruct-int4-ov\snapshots" (
-  for /d %%S in ("%USERPROFILE%\.cache\huggingface\hub\models--OpenVINO--Qwen3-VL-8B-Instruct-int4-ov\snapshots\*") do (
-    if exist "%%S\config.json" set "MODEL_PATH=%%S"
-  )
-)
 
 if defined MODEL_PATH (
   echo [OK] Found local model: %MODEL_PATH%
@@ -64,17 +56,19 @@ if defined MODEL_PATH (
   set "PROJECTX_MODEL_PATH=%MODEL_PATH%"
 ) else (
   echo [WARN] OpenVINO/Qwen3-VL-8B-Instruct-int4-ov not found locally.
-  echo       Run FETCH_MODEL.bat to download into models\Qwen3-VL-8B-Instruct-int4-ov
+  echo       Run FETCH_MODEL.bat first ^(about 5.5 GB download^).
   echo       Source: https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
-  echo       Installer will NOT delete other projects or models.
   echo.
-  choice /C YN /M "Download model now with FETCH_MODEL.bat"
-  if not errorlevel 2 (
-    call FETCH_MODEL.bat
+  echo Press Y to run FETCH_MODEL.bat now, or N to continue without AI model.
+  choice /C YN /N /M "Download model now [Y/N]? "
+  if errorlevel 2 goto :after_model
+  if errorlevel 1 (
+    call "%~dp0FETCH_MODEL.bat"
     if exist "data\runtime\model_path.txt" set /p MODEL_PATH=<data\runtime\model_path.txt
     if defined MODEL_PATH set "PROJECTX_MODEL_PATH=%MODEL_PATH%"
   )
 )
+:after_model
 
 REM --- Rust toolchain ---
 where rustc >nul 2>&1
@@ -86,69 +80,79 @@ if errorlevel 1 (
     set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
   ) else (
     echo FAIL: could not download rustup-init.exe
-    exit /b 1
+    goto :fail
   )
+)
+where rustc >nul 2>&1
+if errorlevel 1 (
+  echo FAIL: rustc still not on PATH. Open a NEW cmd after rustup, then re-run INSTALL.bat
+  goto :fail
 )
 rustc --version
 cargo --version
 
-REM --- Python ---
+REM --- Python / AI worker ---
 where python >nul 2>&1
 if errorlevel 1 (
-  echo [WARN] Python not on PATH. AI worker needs Python 3.10+ for OpenVINO GenAI.
-) else (
-  python --version
-  echo [INFO] Preparing AI worker venv (idempotent)...
-  if not exist "ai_worker\.venv" python -m venv ai_worker\.venv
-  call ai_worker\.venv\Scripts\activate.bat
-  python -m pip install --upgrade pip
-  echo [INFO] Qwen3-VL needs OpenVINO GenAI 2026.x ^(not 2025.x^)
-  python -m pip install -r ai_worker\requirements.txt
+  where py >nul 2>&1
   if errorlevel 1 (
-    echo [WARN] Pinned 2026.2.1 install failed — trying OpenVINO nightly pre-release...
-    python -m pip install -U "huggingface_hub>=0.26.0" pillow numpy
-    python -m pip install -U --pre --extra-index-url https://storage.openvinotoolkit.org/simple/wheels/nightly openvino openvino-tokenizers openvino-genai
+    echo [WARN] Python not on PATH. AI worker needs Python 3.10+.
+  ) else (
+    set "PYLAUNCH=py -3"
+  )
+) else (
+  set "PYLAUNCH=python"
+)
+
+if defined PYLAUNCH (
+  %PYLAUNCH% --version
+  echo [INFO] Preparing AI worker venv ...
+  if not exist "ai_worker\.venv\Scripts\python.exe" %PYLAUNCH% -m venv "ai_worker\.venv"
+  if exist "ai_worker\.venv\Scripts\activate.bat" call "ai_worker\.venv\Scripts\activate.bat"
+  python -m pip install --upgrade pip >> "logs\install.log" 2>&1
+  echo [INFO] Qwen3-VL needs OpenVINO GenAI 2026.x (not 2025.x)
+  python -m pip install -r ai_worker\requirements.txt >> "logs\install.log" 2>&1
+  if errorlevel 1 (
+    echo [WARN] Pinned 2026.2.1 install failed - trying OpenVINO nightly...
+    python -m pip install -U "huggingface_hub>=0.26.0" pillow numpy >> "logs\install.log" 2>&1
+    python -m pip install -U --pre --extra-index-url https://storage.openvinotoolkit.org/simple/wheels/nightly openvino openvino-tokenizers openvino-genai >> "logs\install.log" 2>&1
     if errorlevel 1 (
-      echo [WARN] OpenVINO GenAI still missing — AI will stay degraded until wheels install.
+      echo [WARN] OpenVINO GenAI still missing - AI will stay degraded. See logs\install.log
     ) else (
-      echo [OK] AI worker Python deps ^(nightly OpenVINO^)
+      echo [OK] AI worker Python deps (nightly OpenVINO)
     )
   ) else (
     echo [OK] AI worker Python deps
   )
 )
 
-REM --- OCR (strongly recommended on Windows) ---
+REM --- OCR optional ---
 where tesseract >nul 2>&1
 if errorlevel 1 (
-  echo [WARN] Tesseract OCR not found — trying winget install...
+  echo [WARN] Tesseract OCR not found - trying winget install...
   winget install --id UB-Mannheim.TesseractOCR -e --accept-package-agreements --accept-source-agreements
   where tesseract >nul 2>&1
   if errorlevel 1 (
-    echo [WARN] Tesseract still missing. Local glyph OCR will be used ^(may be weaker^).
-    echo       Install manually: winget install --id UB-Mannheim.TesseractOCR
-    echo       Then reopen the terminal so PATH updates.
+    echo [WARN] Tesseract still missing. Glyph OCR fallback will be used.
   ) else (
     echo [OK] Tesseract installed
-    tesseract --version
   )
 ) else (
   echo [OK] Tesseract present
-  tesseract --version
 )
 
-REM --- Default settings (do not overwrite existing) ---
+REM --- Default settings ---
 if not exist "config\settings.json" (
   echo [INFO] Writing default config\settings.json
   copy /Y "config\settings.example.json" "config\settings.json" >nul 2>&1
 )
 
-REM --- SQLite DB via binary init ---
+REM --- Build ---
 echo [INFO] Building PROJECT X (release)...
-cargo build --release -p projectx-core
+cargo build --release -p projectx-core >> "logs\install.log" 2>&1
 if errorlevel 1 (
-  echo FAIL: cargo build failed
-  exit /b 1
+  echo FAIL: cargo build failed. See logs\install.log
+  goto :fail
 )
 
 if exist "target\release\projectx.exe" (
@@ -158,13 +162,22 @@ if exist "target\release\projectx.exe" (
   "target\release\projectx.exe" diagnostics > "data\reports\install_diagnostics.json"
 ) else (
   echo FAIL: projectx.exe missing after build
-  exit /b 1
+  goto :fail
 )
 
 echo.
 echo ============================================
 echo  INSTALL COMPLETE
 echo  Start with START.bat
-echo  Models already on disk were left untouched.
+echo  Then press S  (not F1)
 echo ============================================
+echo.
+pause
 exit /b 0
+
+:fail
+echo.
+echo INSTALL failed. Full log: %CD%\logs\install.log
+echo.
+pause
+exit /b 1
