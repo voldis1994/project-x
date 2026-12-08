@@ -759,6 +759,31 @@ fn ingest_user_command(
     let lower = text.to_lowercase();
     memory.add_instruction(text)?;
 
+    if lower.contains("open capital")
+        || lower.contains("workspace")
+        || (lower.contains("atver") && lower.contains("capital"))
+    {
+        let paths = ProjectPaths::discover()?;
+        let settings = runtime.read().settings.clone();
+        let mode = runtime.read().work_mode;
+        match projectx_vision::ensure_capital_workspace(&paths, &settings, mode) {
+            Ok(launch) => {
+                runtime.write().status_line = format!(
+                    "Workspace: {} ({})",
+                    launch.browser,
+                    if launch.already_open {
+                        "already open"
+                    } else {
+                        "launched"
+                    }
+                );
+            }
+            Err(e) => {
+                runtime.write().status_line = format!("Workspace open failed: {e}");
+            }
+        }
+    }
+
     if lower.contains("reference") || lower.contains("atskaites") || lower.contains("līmen") {
         if let Some(v) = extract_number(text) {
             scalping.set_reference_level(v);
