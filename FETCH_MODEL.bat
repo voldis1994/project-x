@@ -9,52 +9,59 @@ echo ============================================
 echo.
 echo Target: OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
 echo Folder: %CD%\models\Qwen3-VL-8B-Instruct-int4-ov
+echo Size:   ~5.5 GB  (needs disk space + network)
 echo This does NOT delete other models or projects.
 echo.
 
 if not exist "models" mkdir models
 if not exist "data\runtime" mkdir data\runtime
+if not exist "ai_worker" mkdir ai_worker
 
 REM Already present?
-if exist "models\Qwen3-VL-8B-Instruct-int4-ov\openvino_model.xml" goto :found
-if exist "models\Qwen3-VL-8B-Instruct-int4-ov\config.json" (
-  dir /b "models\Qwen3-VL-8B-Instruct-int4-ov\*.xml" >nul 2>&1 && goto :found
-)
+call :check_found
+if defined FOUND goto :found
 
-REM Prefer huggingface-cli if available
-where huggingface-cli >nul 2>&1
-if not errorlevel 1 (
-  echo [INFO] Downloading via huggingface-cli ...
-  huggingface-cli download OpenVINO/Qwen3-VL-8B-Instruct-int4-ov --local-dir "models\Qwen3-VL-8B-Instruct-int4-ov"
-  if errorlevel 1 (
-    echo [WARN] huggingface-cli download failed.
+REM Bootstrap a dedicated venv so pip is always writable (avoids ModuleNotFoundError).
+set "VENV_PY=ai_worker\.venv\Scripts\python.exe"
+if not exist "%VENV_PY%" (
+  echo [INFO] Creating ai_worker\.venv ...
+  where py >nul 2>&1
+  if not errorlevel 1 (
+    py -3 -m venv ai_worker\.venv
   ) else (
-    goto :found
+    where python >nul 2>&1
+    if errorlevel 1 (
+      echo [FAIL] Python 3.11+ not found on PATH.
+      goto :manual
+    )
+    python -m venv ai_worker\.venv
   )
 )
-
-REM Try Python huggingface_hub
-where python >nul 2>&1
-if not errorlevel 1 (
-  echo [INFO] Trying Python huggingface_hub ...
-  python -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='OpenVINO/Qwen3-VL-8B-Instruct-int4-ov', local_dir=r'models\Qwen3-VL-8B-Instruct-int4-ov')"
-  if errorlevel 1 (
-    echo [WARN] pip install huggingface_hub then re-run FETCH_MODEL.bat
-    python -m pip install -U huggingface_hub
-    python -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='OpenVINO/Qwen3-VL-8B-Instruct-int4-ov', local_dir=r'models\Qwen3-VL-8B-Instruct-int4-ov')"
-  )
-  if exist "models\Qwen3-VL-8B-Instruct-int4-ov\config.json" goto :found
+if not exist "%VENV_PY%" (
+  echo [FAIL] Could not create ai_worker\.venv
+  goto :manual
 )
 
-echo.
-echo [FAIL] Could not download automatically.
-echo Manual steps:
-echo   1. Open https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
-echo   2. Download / clone into:
-echo      %CD%\models\Qwen3-VL-8B-Instruct-int4-ov
-echo   3. Or set PROJECTX_MODEL_PATH to that folder and re-run INSTALL.bat
-echo.
-exit /b 1
+echo [INFO] Using %VENV_PY%
+echo [INFO] Installing huggingface_hub BEFORE download ...
+"%VENV_PY%" -m pip install --upgrade pip
+"%VENV_PY%" -m pip install -U "huggingface_hub>=0.26.0"
+if errorlevel 1 (
+  echo [FAIL] Could not install huggingface_hub into the project venv.
+  goto :manual
+)
+
+echo [INFO] Downloading model ^(this can take a long time^) ...
+"%VENV_PY%" -c "from huggingface_hub import snapshot_download; p=snapshot_download(repo_id='OpenVINO/Qwen3-VL-8B-Instruct-int4-ov', local_dir=r'models\\Qwen3-VL-8B-Instruct-int4-ov'); print('downloaded', p)"
+if errorlevel 1 (
+  echo [FAIL] snapshot_download failed.
+  goto :manual
+)
+
+call :check_found
+if defined FOUND goto :found
+echo [FAIL] Download finished but model markers were not found.
+goto :manual
 
 :found
 set "MODEL_PATH=%CD%\models\Qwen3-VL-8B-Instruct-int4-ov"
@@ -62,5 +69,28 @@ echo [OK] Model at %MODEL_PATH%
 echo %MODEL_PATH%> data\runtime\model_path.txt
 echo Wrote data\runtime\model_path.txt
 echo.
-echo Next: run INSTALL.bat (if needed) then START.bat
+echo Next:
+echo   1. INSTALL.bat   ^(needs OpenVINO GenAI 2026.x for Qwen3-VL^)
+echo   2. START.bat
+echo   3. Press S to start  ^(F-keys often blocked on MSI/CMD^)
+exit /b 0
+
+:manual
+echo.
+echo Manual steps:
+echo   1. Open https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
+echo   2. Put files in:
+echo      %CD%\models\Qwen3-VL-8B-Instruct-int4-ov
+echo   3. Re-run FETCH_MODEL.bat
+echo   4. Or set PROJECTX_MODEL_PATH to that folder
+echo.
+exit /b 1
+
+:check_found
+set "FOUND="
+if exist "models\Qwen3-VL-8B-Instruct-int4-ov\openvino_model.xml" set "FOUND=1"
+if exist "models\Qwen3-VL-8B-Instruct-int4-ov\openvino_language_model.xml" set "FOUND=1"
+if not defined FOUND if exist "models\Qwen3-VL-8B-Instruct-int4-ov\config.json" (
+  dir /b "models\Qwen3-VL-8B-Instruct-int4-ov\*.xml" >nul 2>&1 && set "FOUND=1"
+)
 exit /b 0
