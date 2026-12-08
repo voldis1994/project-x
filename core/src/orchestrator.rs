@@ -2,6 +2,7 @@ use crate::bus::{EventBus, SystemEvent};
 use crate::runtime_state::SharedRuntime;
 use anyhow::Result;
 use chrono::Utc;
+use parking_lot::Mutex;
 use projectx_configuration::{
     ensure_dirs, ActionType, ModuleStatus, ProjectPaths, Settings, SystemRunState, TradeSide,
     TradeStyle, UserTask, WorkMode, SCALP_INTERVAL_SECONDS,
@@ -18,7 +19,6 @@ use projectx_scalping::ScalpingEngine;
 use projectx_verification::VerificationEngine;
 use projectx_vision::VisionEngine;
 use serde_json::json;
-use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -131,11 +131,7 @@ fn core_loop(
 
     set_all_ready(&runtime);
     runtime.set_module("memory", ModuleStatus::Ready, "sqlite open");
-    runtime.set_module(
-        "ai",
-        ModuleStatus::Ready,
-        format!("device={}", ai_device),
-    );
+    runtime.set_module("ai", ModuleStatus::Ready, format!("device={}", ai_device));
 
     let mut last_ui = Instant::now();
     let mut running = false;
@@ -425,7 +421,9 @@ fn core_loop(
                         let actionable = actions.into_iter().find(|a| {
                             matches!(
                                 a.action_type,
-                                ActionType::OpenBuy | ActionType::OpenSell | ActionType::ClosePosition
+                                ActionType::OpenBuy
+                                    | ActionType::OpenSell
+                                    | ActionType::ClosePosition
                             )
                         });
                         if let Some(action) = actionable {

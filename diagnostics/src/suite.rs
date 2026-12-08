@@ -208,7 +208,9 @@ fn test_ocr_accuracy(tracker: &LatencyTracker) -> DiagnosticTestResult {
     };
     let ocr = OcrEngine::new();
     let regions = vision.regions().read().clone();
-    match ocr.enrich(&mut snap, &image, &regions, /* allow_fixture_hints */ true) {
+    match ocr.enrich(
+        &mut snap, &image, &regions, /* allow_fixture_hints */ true,
+    ) {
         Ok(ms) => {
             tracker.record("ocr", ms);
             let readable = snap.last_price.value.is_some() || snap.balance.value.is_some();
@@ -567,7 +569,9 @@ fn test_stability_loop(tracker: &LatencyTracker) -> DiagnosticTestResult {
         let (mut snap, image) = vision.observe().unwrap();
         let regions = vision.regions().read().clone();
         let _ = ocr
-            .enrich(&mut snap, &image, &regions, /* allow_fixture_hints */ true)
+            .enrich(
+                &mut snap, &image, &regions, /* allow_fixture_hints */ true,
+            )
             .unwrap();
         tracker.record("fast_loop", loop_start.elapsed().as_millis() as u64);
     }
@@ -593,7 +597,9 @@ fn test_total_reaction(tracker: &LatencyTracker) -> DiagnosticTestResult {
     let (mut snap, image) = vision.observe().unwrap();
     let regions = vision.regions().read().clone();
     let _ = ocr
-        .enrich(&mut snap, &image, &regions, /* allow_fixture_hints */ true)
+        .enrich(
+            &mut snap, &image, &regions, /* allow_fixture_hints */ true,
+        )
         .unwrap();
     if let Some(btn) = snap
         .elements

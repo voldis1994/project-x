@@ -181,14 +181,10 @@ impl ScalpingEngine {
                 {
                     ScalpSignal::Close
                 }
-                (Some(p), None, Some(prev))
-                    if p > 0.0 && prev > upper && price <= upper =>
-                {
+                (Some(p), None, Some(prev)) if p > 0.0 && prev > upper && price <= upper => {
                     ScalpSignal::Close
                 }
-                (Some(p), None, Some(prev))
-                    if p > 0.0 && prev < lower && price >= lower =>
-                {
+                (Some(p), None, Some(prev)) if p > 0.0 && prev < lower && price >= lower => {
                     ScalpSignal::Close
                 }
                 (Some(p), _, _) if p <= 0.0 => ScalpSignal::Hold,

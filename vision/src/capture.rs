@@ -325,7 +325,14 @@ pub fn synthesize_fixture(width: u32, height: u32) -> RgbaImage {
     let panel_y: u32 = height.saturating_sub(140);
     let panel_w: u32 = width.saturating_sub(280);
     let panel_h: u32 = 60;
-    fill_rect(&mut img, panel_x, panel_y, panel_w, panel_h, Rgba([22, 28, 38, 255]));
+    fill_rect(
+        &mut img,
+        panel_x,
+        panel_y,
+        panel_w,
+        panel_h,
+        Rgba([22, 28, 38, 255]),
+    );
     // Large green area to indicate an open BUY-like position row.
     fill_rect(
         &mut img,
