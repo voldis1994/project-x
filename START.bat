@@ -36,6 +36,10 @@ if not defined PROJECTX_MODEL_PATH (
 if exist "ai_worker\.venv\Scripts\python.exe" (
   set "PROJECTX_PYTHON=%CD%\ai_worker\.venv\Scripts\python.exe"
 )
+if exist "%ProgramFiles%\Tesseract-OCR\tesseract.exe" (
+  set "PATH=%ProgramFiles%\Tesseract-OCR;%PATH%"
+  set "PROJECTX_TESSERACT=%ProgramFiles%\Tesseract-OCR\tesseract.exe"
+)
 
 set RUST_LOG=info
 echo Opening agent Capital.com workspace (dedicated browser profile)...

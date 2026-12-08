@@ -11,12 +11,10 @@ echo Log file: %CD%\logs\install.log
 if not exist "logs" mkdir logs
 echo ==== INSTALL %DATE% %TIME% ====>> "logs\install.log"
 
-REM --- Soft OS check (never hard-fail on locale ver strings) ---
 echo [OK] Running on:
 ver
 ver >> "logs\install.log"
 
-REM --- Architecture ---
 if /I "%PROCESSOR_ARCHITECTURE%"=="x86" if not defined PROCESSOR_ARCHITEW6432 (
   echo FAIL: x64 Windows required. Found 32-bit.
   echo FAIL: 32-bit>> "logs\install.log"
@@ -27,7 +25,6 @@ echo [OK] Architecture %PROCESSOR_ARCHITECTURE%
 echo [INFO] Target profile: MSI Prestige 14 AI Evo / Intel Core Ultra / Intel GPU+NPU / 16GB
 echo [INFO] NVIDIA CUDA is NOT required
 
-REM --- Create dirs without deleting user data ---
 if not exist "config" mkdir config
 if not exist "data" mkdir data
 if not exist "data\runtime" mkdir data\runtime
@@ -35,6 +32,7 @@ if not exist "data\reports" mkdir data\reports
 if not exist "logs" mkdir logs
 if not exist "models" mkdir models
 if not exist "tests\fixtures" mkdir tests\fixtures
+if not exist "ai_worker" mkdir ai_worker
 
 REM --- Locate Qwen3-VL OpenVINO model ---
 set "MODEL_PATH="
@@ -91,63 +89,103 @@ if errorlevel 1 (
 rustc --version
 cargo --version
 
-REM --- Python / AI worker ---
-where python >nul 2>&1
-if errorlevel 1 (
-  where py >nul 2>&1
-  if errorlevel 1 (
-    echo [WARN] Python not on PATH. AI worker needs Python 3.10+.
-  ) else (
-    set "PYLAUNCH=py -3"
-  )
+REM --- Prefer Python 3.12/3.11 for OpenVINO wheels; 3.14 also OK if wheels exist ---
+set "PYLAUNCH="
+where py >nul 2>&1
+if not errorlevel 1 (
+  py -3.12 -c "import sys" >nul 2>&1 && set "PYLAUNCH=py -3.12"
+  if not defined PYLAUNCH py -3.11 -c "import sys" >nul 2>&1 && set "PYLAUNCH=py -3.11"
+  if not defined PYLAUNCH py -3.13 -c "import sys" >nul 2>&1 && set "PYLAUNCH=py -3.13"
+  if not defined PYLAUNCH py -3 -c "import sys" >nul 2>&1 && set "PYLAUNCH=py -3"
+)
+if not defined PYLAUNCH (
+  where python >nul 2>&1
+  if not errorlevel 1 set "PYLAUNCH=python"
+)
+
+if not defined PYLAUNCH (
+  echo [WARN] Python not on PATH. AI worker needs Python 3.11+.
+  goto :after_python
+)
+
+echo [INFO] Using Python launcher: %PYLAUNCH%
+%PYLAUNCH% --version
+echo [INFO] Preparing AI worker venv ...
+if exist "ai_worker\.venv\Scripts\python.exe" (
+  echo [INFO] Reusing existing ai_worker\.venv
 ) else (
-  set "PYLAUNCH=python"
+  %PYLAUNCH% -m venv "ai_worker\.venv"
+)
+if not exist "ai_worker\.venv\Scripts\python.exe" (
+  echo [FAIL] Could not create ai_worker\.venv
+  goto :fail
 )
 
-if defined PYLAUNCH (
-  %PYLAUNCH% --version
-  echo [INFO] Preparing AI worker venv ...
-  if not exist "ai_worker\.venv\Scripts\python.exe" %PYLAUNCH% -m venv "ai_worker\.venv"
-  if exist "ai_worker\.venv\Scripts\activate.bat" call "ai_worker\.venv\Scripts\activate.bat"
-  python -m pip install --upgrade pip >> "logs\install.log" 2>&1
-  echo [INFO] Qwen3-VL needs OpenVINO GenAI 2026.x (not 2025.x)
-  python -m pip install -r ai_worker\requirements.txt >> "logs\install.log" 2>&1
+set "VENV_PY=%CD%\ai_worker\.venv\Scripts\python.exe"
+set "PROJECTX_PYTHON=%VENV_PY%"
+"%VENV_PY%" -m pip install --upgrade pip >> "logs\install.log" 2>&1
+echo [INFO] Qwen3-VL needs OpenVINO GenAI 2026.x (not 2025.x)
+"%VENV_PY%" -m pip install -r ai_worker\requirements.txt >> "logs\install.log" 2>&1
+if errorlevel 1 (
+  echo [WARN] Pinned 2026.2.1 install failed - trying newer OpenVINO GenAI...
+  "%VENV_PY%" -m pip install -U "huggingface_hub>=0.26.0" pillow numpy >> "logs\install.log" 2>&1
+  "%VENV_PY%" -m pip install -U "openvino>=2026.2.1" "openvino-tokenizers>=2026.2.1.0" "openvino-genai>=2026.2.1.0" >> "logs\install.log" 2>&1
   if errorlevel 1 (
-    echo [WARN] Pinned 2026.2.1 install failed - trying OpenVINO nightly...
-    python -m pip install -U "huggingface_hub>=0.26.0" pillow numpy >> "logs\install.log" 2>&1
-    python -m pip install -U --pre --extra-index-url https://storage.openvinotoolkit.org/simple/wheels/nightly openvino openvino-tokenizers openvino-genai >> "logs\install.log" 2>&1
-    if errorlevel 1 (
-      echo [WARN] OpenVINO GenAI still missing - AI will stay degraded. See logs\install.log
-    ) else (
-      echo [OK] AI worker Python deps (nightly OpenVINO)
-    )
-  ) else (
-    echo [OK] AI worker Python deps
+    echo [WARN] Stable wheels failed - trying OpenVINO nightly...
+    "%VENV_PY%" -m pip install -U --pre --extra-index-url https://storage.openvinotoolkit.org/simple/wheels/nightly openvino openvino-tokenizers openvino-genai >> "logs\install.log" 2>&1
   )
 )
 
-REM --- OCR optional ---
+echo [INFO] Smoke-testing openvino_genai import ...
+"%VENV_PY%" -c "import openvino_genai, openvino; print('openvino', openvino.__version__); print('genai_ok')" >> "logs\install.log" 2>&1
+if errorlevel 1 (
+  echo [WARN] openvino_genai import FAILED - AI will stay degraded. See logs\install.log
+  echo        Tip: install Python 3.12 from python.org, delete ai_worker\.venv, re-run INSTALL.bat
+) else (
+  echo [OK] AI worker Python deps (openvino_genai imports)
+)
+
+REM Point settings at the venv python so START does not use bare system python.
+"%VENV_PY%" "ai_worker\wire_settings_python.py" >> "logs\install.log" 2>&1
+
+
+:after_python
+
+REM --- OCR: add common install dirs so winget result is visible in THIS session ---
+if exist "%ProgramFiles%\Tesseract-OCR\tesseract.exe" set "PATH=%ProgramFiles%\Tesseract-OCR;%PATH%"
+if exist "%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe" set "PATH=%LOCALAPPDATA%\Programs\Tesseract-OCR;%PATH%"
+
 where tesseract >nul 2>&1
 if errorlevel 1 (
-  echo [WARN] Tesseract OCR not found - trying winget install...
-  winget install --id UB-Mannheim.TesseractOCR -e --accept-package-agreements --accept-source-agreements
-  where tesseract >nul 2>&1
-  if errorlevel 1 (
-    echo [WARN] Tesseract still missing. Glyph OCR fallback will be used.
+  if exist "%ProgramFiles%\Tesseract-OCR\tesseract.exe" (
+    echo [OK] Tesseract found at Program Files (PATH updated for this session)
   ) else (
-    echo [OK] Tesseract installed
+    echo [WARN] Tesseract OCR not found - trying winget install...
+    winget install --id UB-Mannheim.TesseractOCR -e --accept-package-agreements --accept-source-agreements
+    if exist "%ProgramFiles%\Tesseract-OCR\tesseract.exe" set "PATH=%ProgramFiles%\Tesseract-OCR;%PATH%"
+    if exist "%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe" set "PATH=%LOCALAPPDATA%\Programs\Tesseract-OCR;%PATH%"
+    where tesseract >nul 2>&1
+    if errorlevel 1 (
+      if exist "%ProgramFiles%\Tesseract-OCR\tesseract.exe" (
+        echo [OK] Tesseract installed (absolute path)
+        set "PROJECTX_TESSERACT=%ProgramFiles%\Tesseract-OCR\tesseract.exe"
+      ) else (
+        echo [WARN] Tesseract still missing. Glyph OCR fallback will be used.
+        echo       After reboot/new CMD, PATH usually picks it up.
+      )
+    ) else (
+      echo [OK] Tesseract installed
+    )
   )
 ) else (
   echo [OK] Tesseract present
 )
 
-REM --- Default settings ---
 if not exist "config\settings.json" (
   echo [INFO] Writing default config\settings.json
   copy /Y "config\settings.example.json" "config\settings.json" >nul 2>&1
 )
 
-REM --- Build ---
 echo [INFO] Building PROJECT X (release)...
 cargo build --release -p projectx-core >> "logs\install.log" 2>&1
 if errorlevel 1 (
@@ -170,6 +208,7 @@ echo ============================================
 echo  INSTALL COMPLETE
 echo  Start with START.bat
 echo  Then press S  (not F1)
+echo  If AI fails: type  type logs\ai_worker.err.log
 echo ============================================
 echo.
 pause

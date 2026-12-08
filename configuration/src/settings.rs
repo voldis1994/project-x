@@ -220,16 +220,52 @@ impl Default for Settings {
 impl Settings {
     pub fn load_or_create(paths: &ProjectPaths) -> Result<Self> {
         let file = paths.settings_file();
-        if file.exists() {
+        let mut settings = if file.exists() {
             let raw = fs::read_to_string(&file)
                 .with_context(|| format!("read settings {}", file.display()))?;
-            let settings: Settings = serde_json::from_str(&raw)
-                .with_context(|| format!("parse settings {}", file.display()))?;
-            Ok(settings)
+            serde_json::from_str(&raw)
+                .with_context(|| format!("parse settings {}", file.display()))?
         } else {
             let settings = Settings::default();
             settings.save(paths)?;
-            Ok(settings)
+            settings
+        };
+        settings.apply_runtime_overrides(paths);
+        Ok(settings)
+    }
+
+    /// Prefer PROJECTX_PYTHON / project venv over bare `python` so OpenVINO deps resolve.
+    pub fn apply_runtime_overrides(&mut self, paths: &ProjectPaths) {
+        if let Ok(py) = std::env::var("PROJECTX_PYTHON") {
+            let trimmed = py.trim();
+            if !trimmed.is_empty() {
+                self.ai.worker_python = trimmed.to_string();
+            }
+        } else {
+            let win = paths
+                .root
+                .join("ai_worker")
+                .join(".venv")
+                .join("Scripts")
+                .join("python.exe");
+            let unix = paths
+                .root
+                .join("ai_worker")
+                .join(".venv")
+                .join("bin")
+                .join("python");
+            if win.is_file() {
+                self.ai.worker_python = win.display().to_string();
+            } else if unix.is_file() {
+                self.ai.worker_python = unix.display().to_string();
+            }
+        }
+
+        if let Ok(model) = std::env::var("PROJECTX_MODEL_PATH") {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() {
+                self.ai.model_path = Some(PathBuf::from(trimmed));
+            }
         }
     }
 
