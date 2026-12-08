@@ -143,6 +143,13 @@ fn core_loop(
     } else {
         runtime.set_module("ai", ModuleStatus::Ready, format!("device={}", ai_device));
     }
+    runtime.write().status_line = "Stopped — press S to START (or type /start + Enter)".into();
+
+    // Push first UI frame immediately so modules are not stuck on Offline init.
+    {
+        let view = runtime.write().build_ui_state(&mut sys);
+        let _ = ui_tx.send(view);
+    }
 
     let mut last_ui = Instant::now();
     let mut running = false;
@@ -769,10 +776,13 @@ fn handle_command(
     match cmd {
         UiCommand::Start => {
             *running = true;
+            runtime.write().status_line = "START received — bringing modules online…".into();
+            runtime.write().run_state = SystemRunState::Starting;
             bus.emit(SystemEvent::StartRequested);
         }
         UiCommand::Stop => {
             *running = false;
+            runtime.write().status_line = "STOP received".into();
             bus.emit(SystemEvent::StopRequested);
         }
         UiCommand::SetMode(mode) => bus.emit(SystemEvent::ModeChanged(mode)),
@@ -1419,6 +1429,8 @@ fn set_all_ready(runtime: &SharedRuntime) {
         "core",
         "vision",
         "ocr",
+        "ai",
+        "memory",
         "execution",
         "scalping",
         "positions",
