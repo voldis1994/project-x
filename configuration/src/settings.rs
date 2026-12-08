@@ -18,6 +18,36 @@ pub struct Settings {
     pub vision: VisionSettings,
     pub safety: SafetySettings,
     pub hardware: HardwareProfile,
+    /// Agent-owned Capital.com browser workspace (dedicated profile + auto-open).
+    #[serde(default)]
+    pub workspace: WorkspaceSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceSettings {
+    /// On START / missing window, launch the agent's own Capital.com browser window.
+    pub auto_open_capital: bool,
+    /// Dedicated Chromium/Edge profile under data/ — agent works only here.
+    pub profile_dirname: String,
+    pub demo_url: String,
+    pub live_url: String,
+    /// auto | msedge | chrome | brave
+    pub browser: String,
+    /// Marker embedded in launched process args / used for diagnostics.
+    pub window_marker: String,
+}
+
+impl Default for WorkspaceSettings {
+    fn default() -> Self {
+        Self {
+            auto_open_capital: true,
+            profile_dirname: "browser-profile/projectx-capital".into(),
+            demo_url: "https://platform.capital.com/".into(),
+            live_url: "https://platform.capital.com/".into(),
+            browser: "auto".into(),
+            window_marker: "PROJECT-X-CAPITAL-WORKSPACE".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,6 +212,7 @@ impl Default for Settings {
                 prefer_intel_igpu: true,
                 prefer_npu: true,
             },
+            workspace: WorkspaceSettings::default(),
         }
     }
 }

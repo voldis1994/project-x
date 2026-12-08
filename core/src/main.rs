@@ -21,6 +21,8 @@ enum Commands {
     Doctor,
     /// Initialize directories and default settings without starting.
     Init,
+    /// Open the agent's dedicated Capital.com DEMO/LIVE browser workspace.
+    OpenWorkspace,
 }
 
 fn main() -> Result<()> {
@@ -70,6 +72,28 @@ fn main() -> Result<()> {
             if fail {
                 std::process::exit(1);
             }
+            Ok(())
+        }
+        Commands::OpenWorkspace => {
+            let paths = ProjectPaths::discover()?;
+            ensure_dirs(&paths)?;
+            let settings = Settings::load_or_create(&paths)?;
+            let mode = match settings.work_mode {
+                projectx_configuration::WorkModeSetting::Live => {
+                    projectx_configuration::WorkMode::Live
+                }
+                projectx_configuration::WorkModeSetting::Demo => {
+                    projectx_configuration::WorkMode::Demo
+                }
+                projectx_configuration::WorkModeSetting::Analysis => {
+                    projectx_configuration::WorkMode::Analysis
+                }
+            };
+            let launch = projectx_vision::ensure_capital_workspace(&paths, &settings, mode)?;
+            println!("browser={}", launch.browser);
+            println!("profile={}", launch.profile_dir.display());
+            println!("url={}", launch.url);
+            println!("already_open={}", launch.already_open);
             Ok(())
         }
         Commands::Run => {

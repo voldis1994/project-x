@@ -49,5 +49,13 @@
     "require_nvidia": false,
     "prefer_intel_igpu": true,
     "prefer_npu": true
+  },
+  "workspace": {
+    "auto_open_capital": true,
+    "profile_dirname": "browser-profile/projectx-capital",
+    "demo_url": "https://platform.capital.com/",
+    "live_url": "https://platform.capital.com/",
+    "browser": "auto",
+    "window_marker": "PROJECT-X-CAPITAL-WORKSPACE"
   }
 }

@@ -91,11 +91,20 @@ if errorlevel 1 (
   )
 )
 
-REM --- OCR optional ---
+REM --- OCR (strongly recommended on Windows) ---
 where tesseract >nul 2>&1
 if errorlevel 1 (
-  echo [WARN] Tesseract OCR not found. Template/fixture OCR will be used until installed.
-  echo       Optional: winget install --id UB-Mannheim.TesseractOCR
+  echo [WARN] Tesseract OCR not found — trying winget install...
+  winget install --id UB-Mannheim.TesseractOCR -e --accept-package-agreements --accept-source-agreements
+  where tesseract >nul 2>&1
+  if errorlevel 1 (
+    echo [WARN] Tesseract still missing. Local glyph OCR will be used ^(may be weaker^).
+    echo       Install manually: winget install --id UB-Mannheim.TesseractOCR
+    echo       Then reopen the terminal so PATH updates.
+  ) else (
+    echo [OK] Tesseract installed
+    tesseract --version
+  )
 ) else (
   echo [OK] Tesseract present
   tesseract --version

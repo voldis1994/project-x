@@ -37,6 +37,8 @@ INSTALL.bat
 START.bat
 ```
 
+`START.bat` / `OPEN_WORKSPACE.bat` **paši atver** aģenta Capital.com darba logu (atsevišķs Edge/Chrome profils `data/browser-profile/projectx-capital`). Tas nav lietotāja personīgais pārlūks — tur aģents strādā brīvi ar DEMO/LIVE. Pirmo reizi tajā logā jāpiesakās Capital.com.
+
 `INSTALL.bat` ir atkārtoti palaižams: meklē jau lejupielādēto `OpenVINO/Qwen3-VL-8B-Instruct-int4-ov`, **neizdzēš** lietotāja modeļus, sagatavo vidi, kompilē un dzen sākotnējo diagnostiku.
 
 Modelis: https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov

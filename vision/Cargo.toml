@@ -21,6 +21,7 @@ parking_lot.workspace = true
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

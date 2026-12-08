@@ -24,7 +24,7 @@ impl OcrEngine {
         if tesseract_available {
             debug!("tesseract OCR available");
         } else {
-            debug!("tesseract not found; using luminance template OCR");
+            debug!("tesseract not found; using local glyph OCR fallback");
         }
         Self {
             tesseract_available,
@@ -33,6 +33,14 @@ impl OcrEngine {
 
     pub fn tesseract_available(&self) -> bool {
         self.tesseract_available
+    }
+
+    pub fn backend_label(&self) -> &'static str {
+        if self.tesseract_available {
+            "tesseract"
+        } else {
+            "glyph-local"
+        }
     }
 
     /// Enrich a snapshot using OCR on known regions only (not full-screen every tick).
@@ -248,10 +256,9 @@ fn bright_blob_ratio(image: &RgbaImage, rect: &Rect) -> f32 {
 }
 
 fn template_read(image: &RgbaImage) -> String {
-    // Deterministic fallback: when Tesseract is unavailable, we do NOT attempt
-    // to guess digit values from pixels. Missing stays Missing.
-    let _ = image;
-    String::new()
+    // Local glyph matcher reads bright characters from pixels.
+    // Empty result means Missing — never invent a price.
+    crate::glyph::glyph_read(image)
 }
 
 fn tesseract_read(image: &RgbaImage) -> Result<String> {

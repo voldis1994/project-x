@@ -36,6 +36,8 @@ pub struct RecoveryPlan {
 pub struct RecoveryEngine {
     last_size: Option<(u32, u32)>,
     ai_last_ok: Option<chrono::DateTime<Utc>>,
+    ocr_miss_streak: u32,
+    last_ocr_fault_at: Option<chrono::DateTime<Utc>>,
 }
 
 impl RecoveryEngine {
@@ -43,11 +45,18 @@ impl RecoveryEngine {
         Self {
             last_size: None,
             ai_last_ok: None,
+            ocr_miss_streak: 0,
+            last_ocr_fault_at: None,
         }
     }
 
     pub fn note_ai_ok(&mut self) {
         self.ai_last_ok = Some(Utc::now());
+    }
+
+    pub fn note_ocr_ok(&mut self) {
+        self.ocr_miss_streak = 0;
+        self.last_ocr_fault_at = None;
     }
 
     pub fn diagnose(
@@ -82,12 +91,12 @@ impl RecoveryEngine {
             if !snap.window_found {
                 return Some(self.plan(
                     FaultKind::MissingWindow,
-                    "Capital.com window not found",
+                    "Capital.com workspace window not found",
                     true,
                     vec![
-                        "Ask user to open Capital.com in the browser".into(),
-                        "Pause trade actions".into(),
-                        "Retry window detection".into(),
+                        "Auto-open agent-owned Capital.com browser profile".into(),
+                        "Pause trade actions until window is visible".into(),
+                        "Retry window detection after launch".into(),
                     ],
                     true,
                     false,
@@ -131,18 +140,19 @@ impl RecoveryEngine {
             }
 
             if snap.instrument.is_none() && ocr_all_missing {
-                return Some(self.plan(
-                    FaultKind::OcrFailure,
-                    "OCR could not read instrument/prices",
-                    true,
-                    vec![
-                        "Re-run targeted OCR".into(),
-                        "Full region rescan".into(),
-                        "Do not invent prices".into(),
-                    ],
-                    true,
-                    false,
-                ));
+                self.ocr_miss_streak = self.ocr_miss_streak.saturating_add(1);
+                // Keep observing — do not hard-kill the session on the first miss.
+                // Fault only after a short streak, and throttle repeats.
+                let cooled = self
+                    .last_ocr_fault_at
+                    .map(|t| Utc::now() - t > chrono::Duration::seconds(8))
+                    .unwrap_or(true);
+                if self.ocr_miss_streak >= 5 && cooled {
+                    self.last_ocr_fault_at = Some(Utc::now());
+                    return Some(self.plan_ocr_degraded());
+                }
+            } else {
+                self.note_ocr_ok();
             }
 
             if let Some(inst) = &snap.instrument {
@@ -217,6 +227,31 @@ impl RecoveryEngine {
         }
 
         None
+    }
+
+    fn plan_ocr_degraded(&self) -> RecoveryPlan {
+        warn!("OCR still missing instrument/prices — degrading, keep scanning");
+        RecoveryPlan {
+            fault: FaultKind::OcrFailure,
+            error: SystemError {
+                code: "ocrfailure".into(),
+                message:
+                    "OCR could not read instrument/prices — still scanning (no invented values)"
+                        .into(),
+                recoverable: true,
+                at: Utc::now(),
+            },
+            steps: vec![
+                "Ensure Capital.com chart is visible (not minimized/covered)".into(),
+                "Install Tesseract if glyph OCR is weak: winget install UB-Mannheim.TesseractOCR"
+                    .into(),
+                "Re-run region rescan; do not invent prices".into(),
+            ],
+            // Block new trades while blind — but do NOT stop the observe loop.
+            halt_trading: true,
+            invalidate_regions: true,
+            restart_ai_worker: false,
+        }
     }
 
     fn plan(
