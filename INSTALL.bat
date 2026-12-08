@@ -102,9 +102,17 @@ if errorlevel 1 (
   if not exist "ai_worker\.venv" python -m venv ai_worker\.venv
   call ai_worker\.venv\Scripts\activate.bat
   python -m pip install --upgrade pip
+  echo [INFO] Qwen3-VL needs OpenVINO GenAI 2026.x ^(not 2025.x^)
   python -m pip install -r ai_worker\requirements.txt
   if errorlevel 1 (
-    echo [WARN] OpenVINO GenAI pip install failed — CPU/GPU wheels may need manual install.
+    echo [WARN] Pinned 2026.2.1 install failed — trying OpenVINO nightly pre-release...
+    python -m pip install -U "huggingface_hub>=0.26.0" pillow numpy
+    python -m pip install -U --pre --extra-index-url https://storage.openvinotoolkit.org/simple/wheels/nightly openvino openvino-tokenizers openvino-genai
+    if errorlevel 1 (
+      echo [WARN] OpenVINO GenAI still missing — AI will stay degraded until wheels install.
+    ) else (
+      echo [OK] AI worker Python deps ^(nightly OpenVINO^)
+    )
   ) else (
     echo [OK] AI worker Python deps
   )

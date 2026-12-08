@@ -1,5 +1,8 @@
-# Pinned for Windows local installs. OpenVINO GenAI must match the Qwen3-VL OV export.
-openvino==2025.0.0
-openvino-genai==2025.0.0.0
-numpy==2.2.2
-pillow==11.1.0
+# Qwen3-VL OpenVINO IR needs OpenVINO GenAI 2026.1+ (2025.x cannot load it).
+# Prefer stable 2026.2.x; fall back notes are in INSTALL.bat / README.
+openvino==2026.2.1
+openvino-genai==2026.2.1.0
+openvino-tokenizers==2026.2.1.0
+numpy>=2.1.0
+pillow>=11.0.0
+huggingface_hub>=0.26.0

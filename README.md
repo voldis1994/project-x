@@ -44,10 +44,12 @@ START.bat
 **Modelis (obligāts LONGER TRADE / AI):**
 ```bat
 FETCH_MODEL.bat
+INSTALL.bat
+START.bat
 ```
-Lejupielādē uz `models\Qwen3-VL-8B-Instruct-int4-ov` (vai iestatiet `PROJECTX_MODEL_PATH`).  
+`FETCH_MODEL.bat` izveido `ai_worker\.venv`, uzliek `huggingface_hub`, tad lejupielādē ~5.5 GB uz `models\Qwen3-VL-8B-Instruct-int4-ov`.  
 Avots: https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov  
-Bez modeļa ātrā vision/OCR/scalping joprojām var darboties; AI paliek `missing-model`.
+Qwen3-VL prasa **OpenVINO GenAI 2026.x** (2025.x neder). Bez modeļa vision/OCR/scalping var darboties; AI paliek `missing-model`.
 
 ## Vadība
 
