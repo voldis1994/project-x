@@ -12,14 +12,19 @@ Never downloads the model if a local path is valid. Prefers GPU, falls back to C
 
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
+import subprocess
 import sys
 import time
 import traceback
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+faulthandler.enable(all_threads=True)
 
 MODEL = None
 PIPE = None
@@ -27,6 +32,10 @@ DEVICE = "uninitialized"
 MODEL_PATH: Optional[str] = None
 LAST_ERROR: Optional[str] = None
 COLD = True
+GENAI_VERSION: Optional[str] = None
+
+# Windows STATUS_ACCESS_VIOLATION — OpenVINO native crash (uncatchable in-process).
+WIN_ACCESS_VIOLATION = 3221225477
 
 
 def now() -> str:
@@ -46,15 +55,89 @@ def status() -> Dict[str, Any]:
         "model_path": MODEL_PATH,
         "last_error": LAST_ERROR,
         "cold_start": COLD,
+        "genai_version": GENAI_VERSION,
     }
 
 
-def try_import_openvino():
+def try_import_openvino() -> bool:
+    global GENAI_VERSION, LAST_ERROR
     try:
-        import openvino_genai  # noqa: F401
+        import openvino_genai
+
+        GENAI_VERSION = getattr(openvino_genai, "__version__", "unknown")
+        # Qwen3-VL VLMPipeline support landed in 2026.3.
+        if GENAI_VERSION.startswith("2025.") or GENAI_VERSION.startswith("2026.0") or GENAI_VERSION.startswith("2026.1") or GENAI_VERSION.startswith("2026.2"):
+            LAST_ERROR = (
+                f"openvino_genai {GENAI_VERSION} is too old for Qwen3-VL "
+                "(need >=2026.3). Re-run INSTALL.bat after updating ai_worker/requirements.txt"
+            )
+            return False
         return True
-    except Exception:
+    except Exception as e:  # noqa: BLE001
+        LAST_ERROR = f"openvino_genai import failed: {e}"
         return False
+
+
+def _probe_device(model_path: str, device: str) -> Dict[str, Any]:
+    """Run VLMPipeline construction in a child process so AV cannot kill this worker."""
+    probe = Path(__file__).with_name("probe_device.py")
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(probe), model_path, device],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "device": device, "error": "probe timed out (300s)"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "device": device, "error": f"probe spawn failed: {e}"}
+
+    code = proc.returncode or 0
+    # On Windows, unsigned 32-bit AV code may appear as negative signed int.
+    if code < 0:
+        code_u = code + (1 << 32)
+    else:
+        code_u = code
+    if code_u == WIN_ACCESS_VIOLATION or code == -1073741819:
+        return {
+            "ok": False,
+            "device": device,
+            "error": f"native crash 0xC0000005 on {device} (upgrade OpenVINO GenAI >=2026.4 or use CPU)",
+        }
+    line = (proc.stdout or "").strip().splitlines()
+    if line:
+        try:
+            return json.loads(line[-1])
+        except json.JSONDecodeError:
+            pass
+    err = (proc.stderr or proc.stdout or "").strip()[-500:]
+    return {
+        "ok": False,
+        "device": device,
+        "error": err or f"probe exit={code}",
+    }
+
+
+def _device_order(prefer_gpu: bool, allow_cpu: bool) -> List[str]:
+    # CPU first on Windows by default — Intel GPU/NPU plugins are the usual AV source.
+    prefer_cpu_first = os.environ.get("PROJECTX_CPU_FIRST", "1" if os.name == "nt" else "0") == "1"
+    devices: List[str] = []
+    if prefer_cpu_first and allow_cpu:
+        devices.append("CPU")
+    if prefer_gpu:
+        devices.extend(["GPU", "GPU.0"])
+    if allow_cpu and "CPU" not in devices:
+        devices.append("CPU")
+    # De-dupe preserve order
+    seen = set()
+    out: List[str] = []
+    for d in devices:
+        if d not in seen:
+            seen.add(d)
+            out.append(d)
+    return out
 
 
 def load_model(path: str) -> Dict[str, Any]:
@@ -69,20 +152,29 @@ def load_model(path: str) -> Dict[str, Any]:
         return {"ok": False, "error": LAST_ERROR, "device": DEVICE}
 
     if not try_import_openvino():
-        LAST_ERROR = "openvino_genai not installed"
         DEVICE = "deps-missing"
-        return {"ok": False, "error": LAST_ERROR, "device": DEVICE}
+        return {"ok": False, "error": LAST_ERROR or "openvino_genai not installed", "device": DEVICE}
 
-    devices = []
-    if prefer_gpu:
-        devices.extend(["GPU", "GPU.0"])
-    if allow_cpu:
-        devices.append("CPU")
+    devices = _device_order(prefer_gpu, allow_cpu)
+    last = None
+    safe_devices: List[str] = []
+    for dev in devices:
+        probe = _probe_device(MODEL_PATH, dev)
+        if probe.get("ok"):
+            safe_devices.append(dev)
+        else:
+            last = f"{dev}: {probe.get('error')}"
+            sys.stderr.write(f"[probe] {last}\n")
+            sys.stderr.flush()
+
+    if not safe_devices:
+        LAST_ERROR = last or "no device survived probe"
+        DEVICE = "load-failed"
+        return {"ok": False, "error": LAST_ERROR, "device": DEVICE}
 
     import openvino_genai as ov_genai
 
-    last = None
-    for dev in devices:
+    for dev in safe_devices:
         try:
             t0 = time.time()
             PIPE = ov_genai.VLMPipeline(MODEL_PATH, dev)
@@ -94,12 +186,15 @@ def load_model(path: str) -> Dict[str, Any]:
                 "ok": True,
                 "device": DEVICE,
                 "load_ms": int((time.time() - t0) * 1000),
+                "genai_version": GENAI_VERSION,
+                "probed": safe_devices,
             }
         except Exception as e:  # noqa: BLE001
             last = f"{dev}: {e}"
+            PIPE = None
             continue
 
-    LAST_ERROR = last or "load failed"
+    LAST_ERROR = last or "load failed after successful probe"
     DEVICE = "load-failed"
     return {"ok": False, "error": LAST_ERROR, "device": DEVICE}
 

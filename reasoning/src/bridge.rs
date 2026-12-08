@@ -73,7 +73,24 @@ impl AiEngine {
             Some(child) => match child.try_wait() {
                 Ok(None) => true,
                 Ok(Some(status)) => {
-                    warn!(?status, "AI worker process exited");
+                    let code = status.code();
+                    // Windows STATUS_ACCESS_VIOLATION = 0xC0000005 → i32 -1073741819
+                    let av = matches!(code, Some(-1073741819));
+                    if av {
+                        warn!(?status, "AI worker native crash 0xC0000005 (OpenVINO) — need GenAI >=2026.4 / CPU");
+                        self.status.write().last_error = Some(
+                            "OpenVINO native crash 0xC0000005 — re-run INSTALL.bat (GenAI >=2026.4.1) or set PROJECTX_PREFER_GPU=0"
+                                .into(),
+                        );
+                        self.status.write().device = "native-crash".into();
+                    } else {
+                        warn!(?status, "AI worker process exited");
+                        self.status.write().last_error =
+                            Some(format!("AI worker exited: {status:?}"));
+                    }
+                    self.worker = None;
+                    self.stdin = None;
+                    self.stdout = None;
                     false
                 }
                 Err(e) => {
