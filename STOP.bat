@@ -1,9 +1,9 @@
 @echo off
 setlocal EnableExtensions
-title PROJECT X — STOP
+title PROJECT X - STOP
 cd /d "%~dp0"
 
-echo STOP stops new actions only — it does NOT close open positions.
+echo STOP stops new actions only - it does NOT close open positions.
 
 if exist "data\runtime\projectx.pid" (
   set /p PID=<data\runtime\projectx.pid
@@ -16,4 +16,5 @@ if exist "data\runtime\projectx.pid" (
   taskkill /IM projectx.exe /T >nul 2>&1
   echo Done.
 )
+pause
 exit /b 0
