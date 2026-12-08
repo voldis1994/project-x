@@ -68,6 +68,23 @@ impl AiEngine {
         self.last_decision.read().clone()
     }
 
+    pub fn worker_alive(&mut self) -> bool {
+        match self.worker.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(None) => true,
+                Ok(Some(status)) => {
+                    warn!(?status, "AI worker process exited");
+                    false
+                }
+                Err(e) => {
+                    warn!(error = %e, "AI worker try_wait failed");
+                    false
+                }
+            },
+            None => self.status.read().device == "offline-stub",
+        }
+    }
+
     pub fn start_worker(&mut self) -> Result<()> {
         if !self.worker_script.exists() {
             warn!(
@@ -79,11 +96,29 @@ impl AiEngine {
             return Ok(());
         }
 
-        let mut cmd = Command::new(&self.settings.ai.worker_python);
+        let python = resolve_worker_python(&self.settings.ai.worker_python);
+        info!(%python, script = %self.worker_script.display(), "starting AI worker");
+
+        let err_log = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("logs")
+            .join("ai_worker.err.log");
+        let _ = std::fs::create_dir_all(err_log.parent().unwrap_or(std::path::Path::new(".")));
+        let stderr_file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&err_log)
+            .ok();
+
+        let mut cmd = Command::new(&python);
         cmd.arg(&self.worker_script)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdout(Stdio::piped());
+        if let Some(file) = stderr_file {
+            cmd.stderr(Stdio::from(file));
+        } else {
+            cmd.stderr(Stdio::null());
+        }
         if let Some(path) = &self.model_path {
             cmd.env("PROJECTX_MODEL_PATH", path);
         }
@@ -103,6 +138,9 @@ impl AiEngine {
                 "0"
             },
         );
+        // Force UTF-8 so Windows cp125x consoles do not break JSON lines.
+        cmd.env("PYTHONIOENCODING", "utf-8");
+        cmd.env("PYTHONUTF8", "1");
 
         match cmd.spawn() {
             Ok(mut child) => {
@@ -112,20 +150,46 @@ impl AiEngine {
                 self.stdout = stdout;
                 self.worker = Some(child);
                 // Handshake
-                let hello = self.rpc(&json!({"cmd": "status"}))?;
-                if let Ok(st) = serde_json::from_value::<WorkerStatus>(hello) {
-                    *self.status.write() = st;
-                } else {
-                    self.status.write().ready = true;
+                match self.rpc(&json!({"cmd": "status"})) {
+                    Ok(hello) => {
+                        if let Ok(st) = serde_json::from_value::<WorkerStatus>(hello) {
+                            *self.status.write() = st;
+                        } else {
+                            self.status.write().ready = true;
+                        }
+                        info!(%python, "AI worker process started");
+                        Ok(())
+                    }
+                    Err(e) => {
+                        let tail = std::fs::read_to_string(&err_log)
+                            .unwrap_or_default()
+                            .chars()
+                            .rev()
+                            .take(800)
+                            .collect::<String>()
+                            .chars()
+                            .rev()
+                            .collect::<String>();
+                        warn!(
+                            error = %e,
+                            err_log = %err_log.display(),
+                            stderr_tail = %tail,
+                            "AI worker handshake failed; offline stub active"
+                        );
+                        self.shutdown();
+                        self.status.write().ready = true;
+                        self.status.write().device = "offline-stub".into();
+                        self.status.write().last_error =
+                            Some(format!("handshake failed: {e}; see {}", err_log.display()));
+                        Ok(())
+                    }
                 }
-                info!("AI worker process started");
-                Ok(())
             }
             Err(e) => {
-                warn!(error = %e, "failed to spawn AI worker; offline stub active");
+                warn!(error = %e, python = %python, "failed to spawn AI worker; offline stub active");
                 self.status.write().ready = true;
                 self.status.write().device = "offline-stub".into();
-                self.status.write().last_error = Some(e.to_string());
+                self.status.write().last_error = Some(format!("{python}: {e}"));
                 Ok(())
             }
         }
@@ -311,6 +375,40 @@ impl Drop for AiEngine {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn resolve_worker_python(configured: &str) -> String {
+    if let Ok(env_py) = std::env::var("PROJECTX_PYTHON") {
+        let trimmed = env_py.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let candidates = [
+        configured,
+        r"ai_worker\.venv\Scripts\python.exe",
+        "ai_worker/.venv/bin/python",
+        "python",
+        "py",
+    ];
+    for c in candidates {
+        if c.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(c);
+        if path.is_file() {
+            return c.to_string();
+        }
+        if !path.is_absolute() {
+            if let Ok(cwd) = std::env::current_dir() {
+                let abs = cwd.join(&path);
+                if abs.is_file() {
+                    return abs.display().to_string();
+                }
+            }
+        }
+    }
+    configured.to_string()
 }
 
 fn encode_png_b64(img: &RgbaImage) -> Result<String> {

@@ -263,7 +263,13 @@ impl RecoveryEngine {
         invalidate_regions: bool,
         restart_ai_worker: bool,
     ) -> RecoveryPlan {
-        error!(?fault, %message, "fault diagnosed");
+        // Diagnostics intentionally probes AiCrash; keep that at warn so INSTALL
+        // does not look like a real worker death.
+        if matches!(fault, FaultKind::AiCrash) && message == "AI worker process not alive" {
+            warn!(?fault, %message, "fault diagnosed (probe or live)");
+        } else {
+            error!(?fault, %message, "fault diagnosed");
+        }
         RecoveryPlan {
             fault,
             error: SystemError {

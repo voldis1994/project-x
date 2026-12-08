@@ -23,22 +23,29 @@ if not exist "ai_worker" mkdir ai_worker
 call :check_found
 if defined FOUND goto :found
 
+REM Prefer 3.12/3.11 for venv when available.
+set "PYLAUNCH="
+where py >nul 2>&1
+if not errorlevel 1 (
+  py -3.12 -c "import sys" >nul 2>&1 && set "PYLAUNCH=py -3.12"
+  if not defined PYLAUNCH py -3.11 -c "import sys" >nul 2>&1 && set "PYLAUNCH=py -3.11"
+  if not defined PYLAUNCH py -3 -c "import sys" >nul 2>&1 && set "PYLAUNCH=py -3"
+)
+if not defined PYLAUNCH (
+  where python >nul 2>&1
+  if not errorlevel 1 set "PYLAUNCH=python"
+)
+if not defined PYLAUNCH (
+  echo [FAIL] Python 3.11+ not found on PATH.
+  echo [FAIL] Python not found>> "logs\fetch_model.log"
+  goto :fail
+)
+
 set "VENV_PY=%CD%\ai_worker\.venv\Scripts\python.exe"
 if not exist "%VENV_PY%" (
-  echo [INFO] Creating ai_worker\.venv ...
-  echo [INFO] Creating venv>> "logs\fetch_model.log"
-  where py >nul 2>&1
-  if not errorlevel 1 (
-    py -3 -m venv "ai_worker\.venv" >> "logs\fetch_model.log" 2>&1
-  ) else (
-    where python >nul 2>&1
-    if errorlevel 1 (
-      echo [FAIL] Python 3.11+ not found on PATH.
-      echo [FAIL] Python not found>> "logs\fetch_model.log"
-      goto :fail
-    )
-    python -m venv "ai_worker\.venv" >> "logs\fetch_model.log" 2>&1
-  )
+  echo [INFO] Creating ai_worker\.venv with %PYLAUNCH% ...
+  echo [INFO] Creating venv with %PYLAUNCH%>> "logs\fetch_model.log"
+  %PYLAUNCH% -m venv "ai_worker\.venv" >> "logs\fetch_model.log" 2>&1
 )
 if not exist "%VENV_PY%" (
   echo [FAIL] Could not create ai_worker\.venv

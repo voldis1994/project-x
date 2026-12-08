@@ -21,7 +21,7 @@
     "allow_cpu_fallback": true,
     "max_new_tokens": 512,
     "request_timeout_ms": 120000,
-    "worker_python": "python",
+    "worker_python": "ai_worker/.venv/Scripts/python.exe",
     "keep_loaded": true
   },
   "ui": {

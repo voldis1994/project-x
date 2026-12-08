@@ -381,9 +381,13 @@ fn core_loop(
                     ),
                 );
             }
+            let ai_alive = ai_shared.lock().worker_alive();
+            if !ai_alive {
+                runtime.set_module("ai", ModuleStatus::Degraded, "worker not alive");
+            }
             if let Some(plan) = recovery.diagnose(
                 Some(&snap),
-                true,
+                ai_alive,
                 positions.ambiguous(),
                 last_click_failed,
                 ocr_missing,

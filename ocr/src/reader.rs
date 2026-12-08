@@ -16,11 +16,15 @@ pub struct OcrEngine {
 
 impl OcrEngine {
     pub fn new() -> Self {
-        let tesseract_available = Command::new("tesseract")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let tesseract_available = resolve_tesseract()
+            .and_then(|bin| {
+                Command::new(bin)
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+            })
+            .is_some();
         if tesseract_available {
             debug!("tesseract OCR available");
         } else {
@@ -261,11 +265,53 @@ fn template_read(image: &RgbaImage) -> String {
     crate::glyph::glyph_read(image)
 }
 
+fn resolve_tesseract() -> Option<std::path::PathBuf> {
+    if let Ok(custom) = std::env::var("PROJECTX_TESSERACT") {
+        let p = std::path::PathBuf::from(custom.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut candidates = vec![std::path::PathBuf::from("tesseract")];
+    if cfg!(windows) {
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            candidates.push(std::path::PathBuf::from(pf).join("Tesseract-OCR").join("tesseract.exe"));
+        }
+        candidates.push(std::path::PathBuf::from(
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        ));
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                std::path::PathBuf::from(local)
+                    .join("Programs")
+                    .join("Tesseract-OCR")
+                    .join("tesseract.exe"),
+            );
+        }
+    }
+    for c in candidates {
+        if c.as_os_str() == "tesseract" {
+            if Command::new(&c)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+            {
+                return Some(c);
+            }
+        } else if c.is_file() {
+            return Some(c);
+        }
+    }
+    None
+}
+
 fn tesseract_read(image: &RgbaImage) -> Result<String> {
     let dir = tempfile_dir()?;
     let path = dir.join("roi.png");
     image.save(&path)?;
-    let output = Command::new("tesseract")
+    let bin = resolve_tesseract().unwrap_or_else(|| std::path::PathBuf::from("tesseract"));
+    let output = Command::new(bin)
         .arg(&path)
         .arg("stdout")
         .arg("-l")
