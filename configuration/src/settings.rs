@@ -42,8 +42,8 @@ impl Default for WorkspaceSettings {
         Self {
             auto_open_capital: true,
             profile_dirname: "browser-profile/projectx-capital".into(),
-            demo_url: "https://platform.capital.com/".into(),
-            live_url: "https://platform.capital.com/".into(),
+            demo_url: "https://capital.com/trading/platform".into(),
+            live_url: "https://capital.com/trading/platform".into(),
             browser: "auto".into(),
             window_marker: "PROJECT-X-CAPITAL-WORKSPACE".into(),
         }
@@ -265,6 +265,24 @@ impl Settings {
             let trimmed = model.trim();
             if !trimmed.is_empty() {
                 self.ai.model_path = Some(PathBuf::from(trimmed));
+            }
+        }
+
+        // Prefer capital.com/trading/platform over the old platform.capital.com host.
+        const NEW_URL: &str = "https://capital.com/trading/platform";
+        if let Ok(url) = std::env::var("PROJECTX_CAPITAL_URL") {
+            let trimmed = url.trim();
+            if !trimmed.is_empty() {
+                self.workspace.demo_url = trimmed.to_string();
+                self.workspace.live_url = trimmed.to_string();
+            }
+        } else {
+            for url in [&mut self.workspace.demo_url, &mut self.workspace.live_url] {
+                let lower = url.to_ascii_lowercase();
+                if lower.contains("platform.capital.com") || lower.trim_end_matches('/').is_empty()
+                {
+                    *url = NEW_URL.to_string();
+                }
             }
         }
     }
