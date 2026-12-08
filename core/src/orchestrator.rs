@@ -480,9 +480,21 @@ fn core_loop(
                             ) {
                                 continue;
                             }
-                            if !matches!(mode, WorkMode::Demo | WorkMode::Live)
-                                || style != TradeStyle::LongerTrade
-                            {
+                            if !matches!(mode, WorkMode::Demo | WorkMode::Live) {
+                                continue;
+                            }
+                            // Scalping entries stay on the user breakout rules. AI may only
+                            // choose the close moment (and only while on-screen P&L is positive).
+                            if style == TradeStyle::Scalping {
+                                if action.action_type != ActionType::ClosePosition {
+                                    continue;
+                                }
+                                if !scalping.robot_close_allowed() {
+                                    runtime.write().status_line =
+                                        "AI close ignored — P&L not positive".into();
+                                    continue;
+                                }
+                            } else if style != TradeStyle::LongerTrade {
                                 continue;
                             }
                             let need_auth = mode == WorkMode::Live
@@ -517,8 +529,14 @@ fn core_loop(
                 }
             }
 
-            // Longer-trade / analysis: request AI off-thread if idle.
-            if matches!(style, TradeStyle::LongerTrade) || mode == WorkMode::Analysis {
+            // AI: longer-trade / analysis always; scalping only to choose close timing when P&L > 0.
+            let scalp_close_ai = style == TradeStyle::Scalping
+                && positions.has_broker_position()
+                && scalping.robot_close_allowed();
+            if matches!(style, TradeStyle::LongerTrade)
+                || mode == WorkMode::Analysis
+                || scalp_close_ai
+            {
                 if pending_ai_actions.is_none() && !ai_busy.load(Ordering::SeqCst) {
                     ai_busy.store(true, Ordering::SeqCst);
                     runtime.set_module("ai", ModuleStatus::Busy, "reasoning");
@@ -534,6 +552,8 @@ fn core_loop(
                         "pnl": snap.pnl,
                         "candle_count": snap.candles.len(),
                         "regions_reliable": snap.regions_reliable,
+                        "scalping_open": positions.has_broker_position(),
+                        "scalping_close_eligible": scalp_close_ai,
                     });
                     let prompt = runtime
                         .read()
@@ -541,7 +561,9 @@ fn core_loop(
                         .as_ref()
                         .map(|t| t.text.clone())
                         .unwrap_or_else(|| {
-                            if style == TradeStyle::LongerTrade {
+                            if scalp_close_ai {
+                                "Scalping mode: position is open and on-screen P&L is positive. Look at the chart image and decide whether to ClosePosition now or Hold. Do not invent prices. Do not open a new trade. Close only if the current situation warrants it.".into()
+                            } else if style == TradeStyle::LongerTrade {
                                 "Analyze the market using your own method. Propose chart tools and a plan. Do not invent missing prices.".into()
                             } else {
                                 "Analyze the chart and Capital.com UI state. Explain scenarios. Do not invent missing data.".into()
@@ -939,6 +961,23 @@ fn maybe_execute_trade(
             runtime.write().status_line = format!("LIVE blocked: {reason}");
             warn!(%reason, "LIVE execute blocked by re-verify");
             return Ok(());
+        }
+    }
+
+    // User rule: robot-initiated close requires positive on-screen P&L (no invented exceptions).
+    if action.action_type == ActionType::ClosePosition {
+        let pnl = before
+            .pnl
+            .value
+            .or_else(|| before.open_positions.first().and_then(|p| p.pnl.value))
+            .or_else(|| positions.primary_side_pnl().1);
+        match pnl {
+            Some(p) if p > 0.0 => {}
+            _ => {
+                runtime.write().status_line =
+                    "Close blocked — on-screen P&L is not positive".into();
+                return Ok(());
+            }
         }
     }
 

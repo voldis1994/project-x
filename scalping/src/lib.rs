@@ -7,8 +7,8 @@
 //! - BUY and SELL allowed
 //! - Robot-initiated close requires positive on-screen P&L
 //! - Positive P&L does NOT force an immediate close
-//! - Closing moment is chosen from the current situation (not RSI/MACD/EMA/ATR)
-//! - No cooldown, daily loss limit, fixed R:R, TP1/TP2, invented filters
+//! - Closing moment is chosen by AI from the live chart situation (not hardcoded filters)
+//! - No cooldown, daily loss limit, fixed R:R, TP1/TP2, invented candle/pullback exits
 
 use anyhow::{bail, Result};
 use projectx_configuration::{
@@ -24,7 +24,7 @@ pub enum ScalpSignal {
     None,
     Enter(TradeSide),
     Hold,
-    /// Situational close — only emitted when P&L > 0 AND situation warrants exit.
+    /// Emitted only when CORE/AI explicitly decides to close (never from a hardcoded exit formula).
     Close,
     Blocked {
         reason: String,
@@ -40,10 +40,6 @@ pub struct ScalpState {
     pub in_position: bool,
     pub position_side: Option<TradeSide>,
     pub position_pnl: Option<f64>,
-    /// Best favorable price seen while in the current position (for situational exit).
-    pub favorable_extreme: Option<f64>,
-    /// Consecutive adverse candle observations while profitable.
-    pub adverse_ticks: u32,
 }
 
 impl Default for ScalpState {
@@ -56,8 +52,6 @@ impl Default for ScalpState {
             in_position: false,
             position_side: None,
             position_pnl: None,
-            favorable_extreme: None,
-            adverse_ticks: 0,
         }
     }
 }
@@ -97,18 +91,14 @@ impl ScalpingEngine {
     }
 
     pub fn sync_position(&mut self, in_position: bool, side: Option<TradeSide>, pnl: Option<f64>) {
-        if !in_position && self.state.in_position {
-            // Position closed — reset situational trackers.
-            self.state.favorable_extreme = None;
-            self.state.adverse_ticks = 0;
-        }
-        if in_position && !self.state.in_position {
-            self.state.favorable_extreme = None;
-            self.state.adverse_ticks = 0;
-        }
         self.state.in_position = in_position;
         self.state.position_side = side;
         self.state.position_pnl = pnl;
+    }
+
+    /// True when a robot-initiated close is allowed by the user's P&L rule.
+    pub fn robot_close_allowed(&self) -> bool {
+        matches!(self.state.position_pnl, Some(p) if p > 0.0)
     }
 
     pub fn evaluate(&mut self, snap: &ScreenSnapshot) -> ScalpSignal {
@@ -183,44 +173,9 @@ impl ScalpingEngine {
             if self.state.position_pnl.is_none() {
                 self.state.position_pnl = snap.pnl.value;
             }
-            let pnl = self.state.position_pnl;
-
-            // Hard rule: robot cannot initiate close unless P&L is positive.
-            let Some(p) = pnl else {
-                let sig = ScalpSignal::Hold;
-                self.state.last_signal = sig.clone();
-                return sig;
-            };
-            if p <= 0.0 {
-                self.state.adverse_ticks = 0;
-                let sig = ScalpSignal::Hold;
-                self.state.last_signal = sig.clone();
-                return sig;
-            }
-
-            // Positive P&L — NOT an automatic close. Choose moment from situation.
-            self.update_favorable_extreme(price);
-            let adverse_candle = last_candle_against(snap, self.state.position_side);
-            let pullback = adverse_pullback_from_extreme(
-                price,
-                self.state.favorable_extreme,
-                self.state.position_side,
-                points,
-            );
-            if adverse_candle {
-                self.state.adverse_ticks = self.state.adverse_ticks.saturating_add(1);
-            } else {
-                self.state.adverse_ticks = 0;
-            }
-
-            // Situational exit: profitable AND (adverse candle streak OR pullback from extreme).
-            // This is not RSI/MACD — it uses already-observed candles / price path only.
-            let should_close = self.state.adverse_ticks >= 2 || pullback;
-            let sig = if should_close {
-                ScalpSignal::Close
-            } else {
-                ScalpSignal::Hold
-            };
+            // Fast path never invents exit filters. Hold while open; AI chooses close timing
+            // (CORE only executes Close when P&L is positive).
+            let sig = ScalpSignal::Hold;
             self.state.last_signal = sig.clone();
             return sig;
         }
@@ -236,28 +191,6 @@ impl ScalpingEngine {
         };
         self.state.last_signal = sig.clone();
         sig
-    }
-
-    fn update_favorable_extreme(&mut self, price: f64) {
-        match self.state.position_side {
-            Some(TradeSide::Buy) => {
-                self.state.favorable_extreme = Some(
-                    self.state
-                        .favorable_extreme
-                        .map(|e| e.max(price))
-                        .unwrap_or(price),
-                );
-            }
-            Some(TradeSide::Sell) => {
-                self.state.favorable_extreme = Some(
-                    self.state
-                        .favorable_extreme
-                        .map(|e| e.min(price))
-                        .unwrap_or(price),
-                );
-            }
-            None => {}
-        }
     }
 
     pub fn signal_to_action(&self, signal: &ScalpSignal) -> Option<ProposedAction> {
@@ -286,56 +219,13 @@ impl ScalpingEngine {
     }
 }
 
-fn last_candle_against(snap: &ScreenSnapshot, side: Option<TradeSide>) -> bool {
-    let Some(c) = snap.candles.last() else {
-        return false;
-    };
-    match side {
-        Some(TradeSide::Buy) => !c.bullish,
-        Some(TradeSide::Sell) => c.bullish,
-        None => false,
-    }
-}
-
-fn adverse_pullback_from_extreme(
-    price: f64,
-    extreme: Option<f64>,
-    side: Option<TradeSide>,
-    breakout_points: f64,
-) -> bool {
-    let Some(ext) = extreme else {
-        return false;
-    };
-    // Small situational pullback threshold: 20% of the user breakout grid.
-    // Not a new strategy definition — only timing once already profitable.
-    let thresh = (breakout_points * 0.2).max(0.5);
-    match side {
-        Some(TradeSide::Buy) => ext - price >= thresh,
-        Some(TradeSide::Sell) => price - ext >= thresh,
-        None => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;
-    use projectx_configuration::{AccountMode, CandleVisual, DataProvenance, MeasuredValue};
+    use projectx_configuration::{AccountMode, MeasuredValue};
 
-    fn snap_with(price: f64, tf: Option<u32>, bullish: Option<bool>) -> ScreenSnapshot {
-        let mut candles = vec![];
-        if let Some(b) = bullish {
-            candles.push(CandleVisual {
-                index: 0,
-                open_y: 10,
-                close_y: 20,
-                high_y: 5,
-                low_y: 25,
-                bullish: b,
-                body_height_px: 10,
-                provenance: DataProvenance::VisualEstimate,
-            });
-        }
+    fn snap_with(price: f64, tf: Option<u32>) -> ScreenSnapshot {
         ScreenSnapshot {
             captured_at: Utc::now(),
             width: 100,
@@ -353,7 +243,7 @@ mod tests {
             pnl: MeasuredValue::missing(),
             lot_size: MeasuredValue::missing(),
             elements: vec![],
-            candles,
+            candles: vec![],
             open_positions: vec![],
             popups: vec![],
             errors: vec![],
@@ -362,32 +252,30 @@ mod tests {
     }
 
     #[test]
-    fn does_not_close_immediately_on_first_positive_pnl() {
+    fn does_not_auto_close_on_positive_pnl() {
         let settings = Settings::default();
         let mut eng = ScalpingEngine::from_settings(&settings);
         eng.set_reference_level(100.0);
         assert!(matches!(
-            eng.evaluate(&snap_with(105.0, Some(5), None)),
+            eng.evaluate(&snap_with(105.0, Some(5))),
             ScalpSignal::None
         ));
         assert!(matches!(
-            eng.evaluate(&snap_with(111.0, Some(5), None)),
+            eng.evaluate(&snap_with(111.0, Some(5))),
             ScalpSignal::Enter(TradeSide::Buy)
         ));
         eng.sync_position(true, Some(TradeSide::Buy), Some(2.0));
-        // First profitable tick with no adverse situation => Hold, not Close.
+        // Positive P&L alone must not force Close — AI chooses the moment.
         assert!(matches!(
-            eng.evaluate(&snap_with(112.0, Some(5), Some(true))),
+            eng.evaluate(&snap_with(112.0, Some(5))),
             ScalpSignal::Hold
         ));
-        // Adverse candle streak while still profitable => Close.
+        assert!(eng.robot_close_allowed());
+        eng.sync_position(true, Some(TradeSide::Buy), Some(-1.0));
+        assert!(!eng.robot_close_allowed());
         assert!(matches!(
-            eng.evaluate(&snap_with(111.5, Some(5), Some(false))),
+            eng.evaluate(&snap_with(110.0, Some(5))),
             ScalpSignal::Hold
-        ));
-        assert!(matches!(
-            eng.evaluate(&snap_with(111.0, Some(5), Some(false))),
-            ScalpSignal::Close
         ));
     }
 }
