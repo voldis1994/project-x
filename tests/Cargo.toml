@@ -1,0 +1,32 @@
+[package]
+name = "projectx-tests"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Integrated PROJECT X test suite (not a separate product)"
+
+[dependencies]
+projectx-configuration.workspace = true
+projectx-core.workspace = true
+projectx-vision.workspace = true
+projectx-ocr.workspace = true
+projectx-memory.workspace = true
+projectx-execution.workspace = true
+projectx-scalping.workspace = true
+projectx-positions.workspace = true
+projectx-verification.workspace = true
+projectx-recovery.workspace = true
+projectx-diagnostics.workspace = true
+projectx-reasoning.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+
+[[test]]
+name = "integration"
+path = "integration.rs"

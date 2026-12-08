@@ -1,0 +1,18 @@
+[package]
+name = "projectx-positions"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PROJECT X independent position manager"
+
+[dependencies]
+projectx-configuration.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+uuid.workspace = true

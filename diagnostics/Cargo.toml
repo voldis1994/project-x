@@ -1,0 +1,27 @@
+[package]
+name = "projectx-diagnostics"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PROJECT X diagnostics and latency measurement"
+
+[dependencies]
+projectx-configuration.workspace = true
+projectx-vision.workspace = true
+projectx-ocr.workspace = true
+projectx-memory.workspace = true
+projectx-execution.workspace = true
+projectx-reasoning.workspace = true
+projectx-scalping.workspace = true
+projectx-positions.workspace = true
+projectx-recovery.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+tracing.workspace = true
+uuid.workspace = true

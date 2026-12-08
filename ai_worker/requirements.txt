@@ -1,0 +1,5 @@
+# Pinned for Windows local installs. OpenVINO GenAI must match the Qwen3-VL OV export.
+openvino==2025.0.0
+openvino-genai==2025.0.0.0
+numpy==2.2.2
+pillow==11.1.0

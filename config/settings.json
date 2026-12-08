@@ -1,0 +1,53 @@
+{
+  "instrument": "US100",
+  "lot_size": 0.1,
+  "account_mode_preference": "demo",
+  "work_mode": "analysis",
+  "trade_style": "scalping",
+  "scalping": {
+    "instrument": "US100",
+    "interval_seconds": 5,
+    "breakout_points": 10.0,
+    "reference_level": null,
+    "require_positive_pnl_to_close": true
+  },
+  "ai": {
+    "model_id": "OpenVINO/Qwen3-VL-8B-Instruct-int4-ov",
+    "model_path": null,
+    "search_paths": [
+      "models/Qwen3-VL-8B-Instruct-int4-ov"
+    ],
+    "prefer_gpu": true,
+    "allow_cpu_fallback": true,
+    "max_new_tokens": 512,
+    "request_timeout_ms": 120000,
+    "worker_python": "python",
+    "keep_loaded": true
+  },
+  "ui": {
+    "language": "lv",
+    "refresh_ms": 200,
+    "fullscreen_terminal": true
+  },
+  "vision": {
+    "capture_backend": "auto",
+    "full_rescan_interval_ms": 5000,
+    "fast_loop_target_ms": 500,
+    "ocr_timeout_ms": 250,
+    "region_confidence_min": 0.55
+  },
+  "safety": {
+    "allow_auto_demo_to_live": false,
+    "live_requires_authorization": true,
+    "stop_closes_positions": false,
+    "max_concurrent_input_owners": 1
+  },
+  "hardware": {
+    "target_os": "Windows 11",
+    "target_arch": "x64",
+    "min_ram_gb": 16,
+    "require_nvidia": false,
+    "prefer_intel_igpu": true,
+    "prefer_npu": true
+  }
+}
