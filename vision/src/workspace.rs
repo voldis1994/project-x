@@ -22,7 +22,8 @@ pub struct WorkspaceLaunch {
     pub already_open: bool,
 }
 
-/// True when a visible Capital.com-like window is already present (Windows only).
+/// True when a visible Capital.com trading window is already present (Windows only).
+/// Never treats the PROJECT X TUI itself as Capital.com.
 pub fn capital_window_open() -> bool {
     #[cfg(windows)]
     {
@@ -39,6 +40,17 @@ pub fn ensure_capital_workspace(
     paths: &ProjectPaths,
     settings: &Settings,
     mode: WorkMode,
+) -> Result<WorkspaceLaunch> {
+    ensure_capital_workspace_ex(paths, settings, mode, false)
+}
+
+/// Like [`ensure_capital_workspace`], but `force=true` always launches (or relaunches)
+/// the agent browser profile even if a Capital.com-looking window is already present.
+pub fn ensure_capital_workspace_ex(
+    paths: &ProjectPaths,
+    settings: &Settings,
+    mode: WorkMode,
+    force: bool,
 ) -> Result<WorkspaceLaunch> {
     if !settings.workspace.auto_open_capital {
         bail!("workspace.auto_open_capital is disabled in settings");
@@ -60,26 +72,31 @@ pub fn ensure_capital_workspace(
         )?;
     }
 
-    if capital_window_open() {
-        info!("Capital.com workspace window already open");
-        return Ok(WorkspaceLaunch {
-            browser: "existing".into(),
-            profile_dir,
-            url: url_for_mode(settings, mode).to_string(),
-            already_open: true,
-        });
+    if !force {
+        if let Some(hwnd) = find_capital_hwnd_opt() {
+            bring_window_forward(hwnd);
+            info!("Capital.com workspace window already open — brought to foreground");
+            return Ok(WorkspaceLaunch {
+                browser: "existing".into(),
+                profile_dir,
+                url: url_for_mode(settings, mode).to_string(),
+                already_open: true,
+            });
+        }
     }
 
-    // Avoid spawning a new browser every recovery tick.
-    if let Ok(guard) = LAST_LAUNCH.lock() {
-        if let Some(t) = *guard {
-            if t.elapsed() < Duration::from_secs(20) {
-                return Ok(WorkspaceLaunch {
-                    browser: "pending".into(),
-                    profile_dir,
-                    url: url_for_mode(settings, mode).to_string(),
-                    already_open: false,
-                });
+    // Avoid spawning a new browser every recovery tick (unless forced).
+    if !force {
+        if let Ok(guard) = LAST_LAUNCH.lock() {
+            if let Some(t) = *guard {
+                if t.elapsed() < Duration::from_secs(20) {
+                    return Ok(WorkspaceLaunch {
+                        browser: "pending".into(),
+                        profile_dir,
+                        url: url_for_mode(settings, mode).to_string(),
+                        already_open: false,
+                    });
+                }
             }
         }
     }
@@ -97,9 +114,10 @@ pub fn ensure_capital_workspace(
     }
 
     // Wait briefly for the window to appear.
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(12);
     while Instant::now() < deadline {
-        if capital_window_open() {
+        if let Some(hwnd) = find_capital_hwnd_opt() {
+            bring_window_forward(hwnd);
             info!(%browser, %url, "Capital.com workspace window opened");
             return Ok(WorkspaceLaunch {
                 browser,
@@ -111,7 +129,9 @@ pub fn ensure_capital_workspace(
         std::thread::sleep(Duration::from_millis(250));
     }
 
-    warn!("browser launched but Capital.com window not detected yet — login may be required");
+    warn!(
+        "browser launched but Capital.com window title not detected yet — login may be required in the new Edge/Chrome window"
+    );
     Ok(WorkspaceLaunch {
         browser,
         profile_dir,
@@ -205,14 +225,16 @@ fn which_windows(name: &str) -> Option<PathBuf> {
 
 fn launch_browser(browser: &str, profile_dir: &Path, url: &str, marker: &str) -> Result<()> {
     let profile = profile_dir.to_string_lossy().to_string();
-    // --app gives a dedicated window; dedicated --user-data-dir is the agent firm workspace.
+    // Dedicated --user-data-dir is the agent firm workspace.
+    // Prefer a normal window (not --app) so the user always sees a real browser tab.
     let mut cmd = Command::new(browser);
     cmd.arg(format!("--user-data-dir={profile}"))
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
         .arg("--disable-session-crashed-bubble")
-        .arg(format!("--app={url}"))
-        .arg(format!("--projectx-workspace={marker}"));
+        .arg("--new-window")
+        .arg(format!("--projectx-workspace={marker}"))
+        .arg(url);
 
     info!(%browser, %url, profile = %profile, "launching agent Capital.com workspace");
     #[cfg(windows)]
@@ -225,6 +247,53 @@ fn launch_browser(browser: &str, profile_dir: &Path, url: &str, marker: &str) ->
     cmd.spawn()
         .with_context(|| format!("spawn browser {browser}"))?;
     Ok(())
+}
+
+/// Title heuristics for Capital.com — must NOT match the PROJECT X TUI.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_capital_window_title(title: &str) -> bool {
+    let t = title.to_lowercase();
+    // Exclude our own panel / CMD title.
+    if t.contains("project x")
+        || t.contains("projectx")
+        || t.contains("local ai")
+        || t.contains("cmd.exe")
+        || t.contains("windows powershell")
+    {
+        return false;
+    }
+    t.contains("capital.com")
+        || t.contains("capital com")
+        || (t.contains("capital")
+            && (t.contains("trading") || t.contains("platform") || t.contains("cfd")))
+        || t.contains("platform.capital")
+}
+
+fn find_capital_hwnd_opt() -> Option<isize> {
+    #[cfg(windows)]
+    {
+        find_capital_hwnd()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+fn bring_window_forward(_hwnd: isize) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        };
+        let hwnd = _hwnd as windows_sys::Win32::Foundation::HWND;
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -248,14 +317,8 @@ pub(crate) fn find_capital_hwnd() -> Option<isize> {
         if n <= 0 {
             return 1;
         }
-        let title = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
-        let hit = title.contains("capital.com")
-            || title.contains("capital com")
-            || (title.contains("capital") && title.contains("trading"))
-            || (title.contains("platform") && title.contains("capital"))
-            || title.contains("project-x-capital")
-            || title.contains("project x");
-        if hit {
+        let title = String::from_utf16_lossy(&buf[..n as usize]);
+        if is_capital_window_title(&title) {
             let out = lparam as *mut windows_sys::Win32::Foundation::HWND;
             *out = hwnd;
             return 0;
@@ -269,5 +332,26 @@ pub(crate) fn find_capital_hwnd() -> Option<isize> {
         None
     } else {
         Some(found as isize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_capital_window_title;
+
+    #[test]
+    fn rejects_project_x_tui_title() {
+        assert!(!is_capital_window_title("PROJECT X - LOCAL AI"));
+        assert!(!is_capital_window_title("projectx.exe"));
+        assert!(!is_capital_window_title("C:\\project-x-main\\START.bat"));
+    }
+
+    #[test]
+    fn accepts_capital_titles() {
+        assert!(is_capital_window_title("Capital.com"));
+        assert!(is_capital_window_title("platform.capital.com - Trading"));
+        assert!(is_capital_window_title(
+            "Capital.com | Online Trading Platform"
+        ));
     }
 }

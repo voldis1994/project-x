@@ -192,6 +192,10 @@ fn map_hotkey(code: KeyCode, live_auth_pending: bool) -> Option<(UiCommand, &'st
         KeyCode::F(2) | KeyCode::Char('x') | KeyCode::Char('X') | KeyCode::Char('2') => {
             Some((UiCommand::Stop, "STOP sent"))
         }
+        KeyCode::Char('w') | KeyCode::Char('W') => Some((
+            UiCommand::NaturalLanguage("open capital.com workspace".into()),
+            "CAPITAL workspace force-open",
+        )),
         KeyCode::F(3) | KeyCode::Char('a') | KeyCode::Char('A') | KeyCode::Char('3') => {
             Some((UiCommand::SetMode(WorkMode::Analysis), "Mode ANALYSIS"))
         }
@@ -254,8 +258,8 @@ fn draw(f: &mut ratatui::Frame, state: &UiViewState, feedback: &str) {
     f.render_widget(title, root[0]);
 
     let controls = Paragraph::new(vec![
-        Line::from("S=START  X=STOP  A=ANALYSIS  D=DEMO  L=LIVE  K=SCALPING  T=LONGER  G=DIAG  +/-=LOT  Esc=clear  Ctrl+C=quit"),
-        Line::from("Or type /start then Enter   |   logs: logs\\projectx.log"),
+        Line::from("S=START  X=STOP  W=CAPITAL  A=ANALYSIS  D=DEMO  L=LIVE  K=SCALPING  T=LONGER  G=DIAG  +/-=LOT  Esc=clear"),
+        Line::from("Or type /workspace then Enter to force-open Capital.com  |  logs\\projectx.log"),
     ])
     .block(
         Block::default()
