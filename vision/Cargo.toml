@@ -1,0 +1,27 @@
+[package]
+name = "projectx-vision"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PROJECT X fast computer vision engine"
+
+[dependencies]
+projectx-configuration.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

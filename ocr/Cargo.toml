@@ -1,0 +1,19 @@
+[package]
+name = "projectx-ocr"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PROJECT X OCR engine for text and numbers"
+
+[dependencies]
+projectx-configuration.workspace = true
+projectx-vision.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+image.workspace = true
+regex.workspace = true
+serde.workspace = true
+tracing.workspace = true
+once_cell.workspace = true

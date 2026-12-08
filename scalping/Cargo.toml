@@ -1,0 +1,17 @@
+[package]
+name = "projectx-scalping"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PROJECT X user-defined 5-second scalping strategy"
+
+[dependencies]
+projectx-configuration.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true

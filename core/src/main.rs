@@ -1,0 +1,93 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use projectx_configuration::{ensure_dirs, ProjectPaths, Settings, APP_NAME};
+use projectx_core::Orchestrator;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser, Debug)]
+#[command(name = "projectx", about = APP_NAME)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Start the fullscreen control panel and CORE.
+    Run,
+    /// Run built-in diagnostics suite.
+    Diagnostics,
+    /// Print resolved paths and settings summary.
+    Doctor,
+    /// Initialize directories and default settings without starting.
+    Init,
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
+        .with_writer(std::io::stderr)
+        .init();
+
+    let cli = Cli::parse();
+    match cli.command.unwrap_or(Commands::Run) {
+        Commands::Init => {
+            let paths = ProjectPaths::discover()?;
+            ensure_dirs(&paths)?;
+            let settings = Settings::load_or_create(&paths)?;
+            println!("Initialized {}", paths.root.display());
+            println!("settings: {}", paths.settings_file().display());
+            println!("database: {}", paths.database_file().display());
+            println!("model_id: {}", settings.ai.model_id);
+            Ok(())
+        }
+        Commands::Doctor => {
+            let paths = ProjectPaths::discover()?;
+            ensure_dirs(&paths)?;
+            let settings = Settings::load_or_create(&paths)?;
+            println!("{APP_NAME}");
+            println!("root={}", paths.root.display());
+            println!("os={}", std::env::consts::OS);
+            println!("arch={}", std::env::consts::ARCH);
+            println!("instrument={}", settings.instrument);
+            println!("lot_size={}", settings.lot_size);
+            println!("breakout_points={:?}", settings.scalping.breakout_points);
+            println!("model_id={}", settings.ai.model_id);
+            match projectx_reasoning::find_model(&settings.ai)? {
+                Some(m) => println!("model_found={} ({})", m.path.display(), m.source),
+                None => println!("model_found=NO"),
+            }
+            Ok(())
+        }
+        Commands::Diagnostics => {
+            let orch = Orchestrator::bootstrap()?;
+            let report = orch.run_headless_diagnostics()?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            let fail = report
+                .tests
+                .iter()
+                .any(|t| t.status == projectx_configuration::TestStatus::Fail);
+            if fail {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Commands::Run => {
+            let orch = Orchestrator::bootstrap()?;
+            // Write PID for STOP.bat
+            if let Ok(pid) = write_pid(orch.paths()) {
+                tracing::info!(pid, "wrote pid file");
+            }
+            let result = orch.run();
+            let _ = std::fs::remove_file(orch.paths().pid_file());
+            result
+        }
+    }
+}
+
+fn write_pid(paths: &ProjectPaths) -> Result<u32> {
+    ensure_dirs(paths)?;
+    let pid = std::process::id();
+    std::fs::write(paths.pid_file(), pid.to_string())?;
+    Ok(pid)
+}

@@ -1,0 +1,78 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main, master, "cursor/**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.85.0"
+
+jobs:
+  build-test-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace
+
+      - name: Unit + integration tests
+        run: cargo test --workspace
+
+      - name: Validate install scripts exist
+        shell: pwsh
+        run: |
+          $required = @('INSTALL.bat','START.bat','STOP.bat','TEST.bat','README.md','Cargo.toml','ai_worker/worker.py','config/settings.example.json')
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "missing $f" }
+          }
+          Select-String -Path INSTALL.bat -Pattern 'Qwen3-VL' | Out-Null
+          Select-String -Path INSTALL.bat -Pattern 'NVIDIA' | Out-Null
+
+      - name: Release build
+        run: cargo build --release -p projectx-core
+
+      - name: Package Windows kit
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/project-x | Out-Null
+          Copy-Item target/release/projectx.exe dist/project-x/
+          if (Test-Path target/release/projectx-diagnostics.exe) {
+            Copy-Item target/release/projectx-diagnostics.exe dist/project-x/
+          }
+          Copy-Item INSTALL.bat,START.bat,STOP.bat,TEST.bat,README.md dist/project-x/
+          Copy-Item -Recurse config dist/project-x/config
+          Copy-Item -Recurse ai_worker dist/project-x/ai_worker
+          Copy-Item -Recurse scripts dist/project-x/scripts -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path dist/project-x/data,dist/project-x/logs,dist/project-x/models,dist/project-x/tests/fixtures | Out-Null
+          @"
+          PROJECT X Windows kit
+          - Does NOT include model weights
+          - Does NOT prove Capital.com visual control on user hardware
+          - Run INSTALL.bat then TEST.bat on the target MSI Prestige laptop
+          "@ | Set-Content dist/project-x/KIT_NOTES.txt
+          Compress-Archive -Path dist/project-x/* -DestinationPath dist/project-x-windows-x64.zip -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-x-windows-x64
+          path: dist/project-x-windows-x64.zip

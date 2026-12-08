@@ -1,0 +1,379 @@
+#[cfg(windows)]
+use anyhow::bail;
+use anyhow::{Context, Result};
+use image::{ImageBuffer, Rgba, RgbaImage};
+use projectx_configuration::CaptureBackend;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use tracing::{debug, warn};
+
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub image: RgbaImage,
+    pub capture_ms: u64,
+    pub backend: String,
+}
+
+pub trait ScreenCapturer: Send {
+    fn capture(&mut self) -> Result<Frame>;
+    fn name(&self) -> &str;
+}
+
+pub struct CaptureBackendImpl;
+
+impl CaptureBackendImpl {
+    pub fn create(
+        preferred: CaptureBackend,
+        fixture_path: Option<PathBuf>,
+    ) -> Result<Box<dyn ScreenCapturer>> {
+        match preferred {
+            CaptureBackend::Fixture => {
+                let path = fixture_path
+                    .unwrap_or_else(|| PathBuf::from("tests/fixtures/sample_terminal.png"));
+                Ok(Box::new(FixtureCapturer::new(path)?))
+            }
+            CaptureBackend::Auto => {
+                #[cfg(windows)]
+                {
+                    match WindowsCapturer::new() {
+                        Ok(c) => return Ok(Box::new(c)),
+                        Err(e) => warn!(error = %e, "Windows capture unavailable, falling back"),
+                    }
+                }
+                if let Some(path) = fixture_path {
+                    return Ok(Box::new(FixtureCapturer::new(path)?));
+                }
+                Ok(Box::new(NullCapturer))
+            }
+            CaptureBackend::WindowsGraphicsCapture
+            | CaptureBackend::DesktopDuplication
+            | CaptureBackend::Gdi => {
+                #[cfg(windows)]
+                {
+                    return Ok(Box::new(WindowsCapturer::new()?));
+                }
+                #[cfg(not(windows))]
+                {
+                    warn!("requested Windows capture backend on non-Windows host");
+                    if let Some(path) = fixture_path {
+                        return Ok(Box::new(FixtureCapturer::new(path)?));
+                    }
+                    Ok(Box::new(NullCapturer))
+                }
+            }
+        }
+    }
+}
+
+pub struct FixtureCapturer {
+    path: PathBuf,
+    cached: RgbaImage,
+}
+
+impl FixtureCapturer {
+    pub fn new(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let img = if path.exists() {
+            image::open(&path)
+                .with_context(|| format!("open fixture {}", path.display()))?
+                .to_rgba8()
+        } else {
+            synthesize_fixture(1280, 720)
+        };
+        Ok(Self { path, cached: img })
+    }
+}
+
+impl ScreenCapturer for FixtureCapturer {
+    fn capture(&mut self) -> Result<Frame> {
+        let start = Instant::now();
+        let image = self.cached.clone();
+        Ok(Frame {
+            image,
+            capture_ms: start.elapsed().as_millis() as u64,
+            backend: format!("fixture:{}", self.path.display()),
+        })
+    }
+
+    fn name(&self) -> &str {
+        "fixture"
+    }
+}
+
+struct NullCapturer;
+
+impl ScreenCapturer for NullCapturer {
+    fn capture(&mut self) -> Result<Frame> {
+        let start = Instant::now();
+        Ok(Frame {
+            image: synthesize_fixture(1280, 720),
+            capture_ms: start.elapsed().as_millis() as u64,
+            backend: "null-synthetic".into(),
+        })
+    }
+
+    fn name(&self) -> &str {
+        "null"
+    }
+}
+
+#[cfg(windows)]
+mod windows_capture {
+    use super::*;
+    use std::ptr;
+
+    /// Best-effort GDI BitBlt capture. Prefer WGC/DXGI when available at runtime.
+    pub struct WindowsCapturer {
+        width: i32,
+        height: i32,
+    }
+
+    impl WindowsCapturer {
+        pub fn new() -> Result<Self> {
+            unsafe {
+                let hdc = windows_sys::Win32::Graphics::Gdi::GetDC(ptr::null_mut());
+                if hdc.is_null() {
+                    bail!("GetDC failed");
+                }
+                let width = windows_sys::Win32::Graphics::Gdi::GetDeviceCaps(
+                    hdc,
+                    windows_sys::Win32::Graphics::Gdi::HORZRES,
+                );
+                let height = windows_sys::Win32::Graphics::Gdi::GetDeviceCaps(
+                    hdc,
+                    windows_sys::Win32::Graphics::Gdi::VERTRES,
+                );
+                windows_sys::Win32::Graphics::Gdi::ReleaseDC(ptr::null_mut(), hdc);
+                if width <= 0 || height <= 0 {
+                    bail!("invalid screen size");
+                }
+                Ok(Self { width, height })
+            }
+        }
+    }
+
+    impl ScreenCapturer for WindowsCapturer {
+        fn capture(&mut self) -> Result<Frame> {
+            use windows_sys::Win32::Foundation::HWND;
+            use windows_sys::Win32::Graphics::Gdi::*;
+
+            let start = Instant::now();
+            unsafe {
+                let hdc_screen = GetDC(ptr::null_mut());
+                if hdc_screen.is_null() {
+                    bail!("GetDC failed");
+                }
+                let hdc_mem = CreateCompatibleDC(hdc_screen);
+                let hbmp = CreateCompatibleBitmap(hdc_screen, self.width, self.height);
+                let old = SelectObject(hdc_mem, hbmp as _);
+                BitBlt(
+                    hdc_mem,
+                    0,
+                    0,
+                    self.width,
+                    self.height,
+                    hdc_screen,
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+                let mut bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: self.width,
+                        biHeight: -self.height, // top-down
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        biSizeImage: 0,
+                        biXPelsPerMeter: 0,
+                        biYPelsPerMeter: 0,
+                        biClrUsed: 0,
+                        biClrImportant: 0,
+                    },
+                    bmiColors: [Default::default()],
+                };
+                let mut buffer = vec![0u8; (self.width * self.height * 4) as usize];
+                let got = GetDIBits(
+                    hdc_mem,
+                    hbmp,
+                    0,
+                    self.height as u32,
+                    buffer.as_mut_ptr() as *mut _,
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+                SelectObject(hdc_mem, old);
+                DeleteObject(hbmp as _);
+                DeleteDC(hdc_mem);
+                ReleaseDC(ptr::null_mut() as HWND, hdc_screen);
+                if got == 0 {
+                    bail!("GetDIBits failed");
+                }
+                // BGRA -> RGBA
+                for chunk in buffer.chunks_exact_mut(4) {
+                    chunk.swap(0, 2);
+                }
+                let image = ImageBuffer::<Rgba<u8>, _>::from_raw(
+                    self.width as u32,
+                    self.height as u32,
+                    buffer,
+                )
+                .context("create image buffer")?;
+                Ok(Frame {
+                    image,
+                    capture_ms: start.elapsed().as_millis() as u64,
+                    backend: "gdi-bitblt".into(),
+                })
+            }
+        }
+
+        fn name(&self) -> &str {
+            "windows-gdi"
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use windows_capture::WindowsCapturer;
+
+/// Synthetic Capital.com-like layout used when no fixture is present.
+pub fn synthesize_fixture(width: u32, height: u32) -> RgbaImage {
+    let mut img = ImageBuffer::from_pixel(width, height, Rgba([18, 22, 30, 255]));
+    // Header bar
+    fill_rect(&mut img, 0, 0, width, 48, Rgba([28, 34, 48, 255]));
+    // Instrument label area (left)
+    fill_rect(&mut img, 16, 12, 120, 24, Rgba([40, 48, 64, 255]));
+    draw_text_proxy(&mut img, 24, 16, b"US100", Rgba([240, 240, 240, 255]));
+    // DEMO badge
+    fill_rect(&mut img, width - 120, 12, 90, 24, Rgba([30, 90, 60, 255]));
+    draw_text_proxy(
+        &mut img,
+        width - 108,
+        16,
+        b"DEMO",
+        Rgba([220, 255, 220, 255]),
+    );
+    // Chart area
+    fill_rect(
+        &mut img,
+        40,
+        70,
+        width - 280,
+        height - 160,
+        Rgba([12, 16, 24, 255]),
+    );
+    // Synthetic candles
+    let chart_x = 60i32;
+    let chart_y = 100i32;
+    let base = chart_y + 220;
+    for i in 0..40 {
+        let x = chart_x + i * 18;
+        let bull = i % 3 != 0;
+        let body = 20 + (i % 7) * 4;
+        let color = if bull {
+            Rgba([40, 180, 100, 255])
+        } else {
+            Rgba([200, 70, 70, 255])
+        };
+        let top = base - body - (i % 5) * 3;
+        fill_rect(&mut img, x as u32, top as u32, 10, body as u32, color);
+    }
+    // Price panel
+    fill_rect(&mut img, width - 220, 70, 200, 200, Rgba([24, 30, 42, 255]));
+    draw_text_proxy(
+        &mut img,
+        width - 200,
+        90,
+        b"21450.5",
+        Rgba([255, 255, 255, 255]),
+    );
+    draw_text_proxy(
+        &mut img,
+        width - 200,
+        120,
+        b"21451.0",
+        Rgba([80, 220, 120, 255]),
+    );
+    draw_text_proxy(
+        &mut img,
+        width - 200,
+        150,
+        b"21450.0",
+        Rgba([220, 90, 90, 255]),
+    );
+    // BUY / SELL buttons
+    fill_rect(&mut img, width - 210, 190, 80, 36, Rgba([30, 140, 70, 255]));
+    draw_text_proxy(
+        &mut img,
+        width - 190,
+        200,
+        b"BUY",
+        Rgba([255, 255, 255, 255]),
+    );
+    fill_rect(&mut img, width - 120, 190, 80, 36, Rgba([160, 50, 50, 255]));
+    draw_text_proxy(
+        &mut img,
+        width - 100,
+        200,
+        b"SELL",
+        Rgba([255, 255, 255, 255]),
+    );
+    // Balance / equity / pnl
+    fill_rect(
+        &mut img,
+        40,
+        height - 70,
+        width - 80,
+        50,
+        Rgba([22, 28, 38, 255]),
+    );
+    draw_text_proxy(
+        &mut img,
+        60,
+        height - 50,
+        b"BAL 10000.00",
+        Rgba([220, 220, 220, 255]),
+    );
+    draw_text_proxy(
+        &mut img,
+        260,
+        height - 50,
+        b"EQ 10025.50",
+        Rgba([220, 220, 220, 255]),
+    );
+    draw_text_proxy(
+        &mut img,
+        460,
+        height - 50,
+        b"PNL +25.50",
+        Rgba([80, 220, 120, 255]),
+    );
+    draw_text_proxy(
+        &mut img,
+        680,
+        height - 50,
+        b"LOT 0.10",
+        Rgba([220, 220, 220, 255]),
+    );
+    draw_text_proxy(&mut img, 860, height - 50, b"5s", Rgba([200, 200, 80, 255]));
+    let _ = img;
+    debug!(width, height, "synthetic fixture generated");
+    img
+}
+
+fn fill_rect(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, color: Rgba<u8>) {
+    for yy in y..y.saturating_add(h).min(img.height()) {
+        for xx in x..x.saturating_add(w).min(img.width()) {
+            img.put_pixel(xx, yy, color);
+        }
+    }
+}
+
+/// Tiny 5x7 bitmap font proxy so OCR/fixture tests have glyph-like blobs.
+fn draw_text_proxy(img: &mut RgbaImage, x: u32, y: u32, text: &[u8], color: Rgba<u8>) {
+    for (i, _) in text.iter().enumerate() {
+        let ox = x + (i as u32) * 8;
+        fill_rect(img, ox, y, 6, 10, color);
+    }
+}

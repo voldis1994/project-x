@@ -1,0 +1,134 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+title PROJECT X — INSTALL
+cd /d "%~dp0"
+
+echo ============================================
+echo  PROJECT X — LOCAL AI  INSTALLER
+echo ============================================
+echo.
+
+REM --- Windows version check ---
+ver | findstr /I "Windows" >nul
+if errorlevel 1 (
+  echo FAIL: Windows required.
+  exit /b 1
+)
+echo [OK] Windows detected
+for /f "tokens=4-5 delims=. " %%i in ('ver') do set VERSION=%%i.%%j
+echo     version string: 
+ver
+
+REM --- Architecture ---
+if /I not "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
+  echo FAIL: x64 required. Found %PROCESSOR_ARCHITECTURE%
+  exit /b 1
+)
+echo [OK] Architecture AMD64
+
+REM --- Hardware summary (no NVIDIA required) ---
+echo [INFO] Target profile: MSI Prestige 14 AI Evo / Intel Core Ultra / Intel GPU+NPU / 16GB
+echo [INFO] NVIDIA CUDA is NOT required
+
+REM --- Create dirs without deleting user data ---
+if not exist "config" mkdir config
+if not exist "data" mkdir data
+if not exist "data\runtime" mkdir data\runtime
+if not exist "data\reports" mkdir data\reports
+if not exist "logs" mkdir logs
+if not exist "models" mkdir models
+if not exist "tests\fixtures" mkdir tests\fixtures
+
+REM --- Locate Qwen3-VL OpenVINO model (never re-download if valid) ---
+set "MODEL_PATH="
+if defined PROJECTX_MODEL_PATH if exist "%PROJECTX_MODEL_PATH%\config.json" set "MODEL_PATH=%PROJECTX_MODEL_PATH%"
+if not defined MODEL_PATH if exist "%USERPROFILE%\OpenVINO\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=%USERPROFILE%\OpenVINO\Qwen3-VL-8B-Instruct-int4-ov"
+if not defined MODEL_PATH if exist "%USERPROFILE%\models\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=%USERPROFILE%\models\Qwen3-VL-8B-Instruct-int4-ov"
+if not defined MODEL_PATH if exist "models\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=%CD%\models\Qwen3-VL-8B-Instruct-int4-ov"
+if not defined MODEL_PATH if exist "C:\Users\Public\Models\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=C:\Users\Public\Models\Qwen3-VL-8B-Instruct-int4-ov"
+
+if defined MODEL_PATH (
+  echo [OK] Found local model: %MODEL_PATH%
+  echo %MODEL_PATH%> data\runtime\model_path.txt
+) else (
+  echo [WARN] OpenVINO/Qwen3-VL-8B-Instruct-int4-ov not found.
+  echo       Place model files under models\Qwen3-VL-8B-Instruct-int4-ov or set PROJECTX_MODEL_PATH.
+  echo       Source: https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
+  echo       Installer will NOT delete other projects or models.
+)
+
+REM --- Rust toolchain ---
+where rustc >nul 2>&1
+if errorlevel 1 (
+  echo [INFO] Rust not found. Installing rustup...
+  curl -sSf -o "%TEMP%\rustup-init.exe" https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe
+  if exist "%TEMP%\rustup-init.exe" (
+    "%TEMP%\rustup-init.exe" -y --default-toolchain 1.85.0
+    set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+  ) else (
+    echo FAIL: could not download rustup-init.exe
+    exit /b 1
+  )
+)
+rustc --version
+cargo --version
+
+REM --- Python ---
+where python >nul 2>&1
+if errorlevel 1 (
+  echo [WARN] Python not on PATH. AI worker needs Python 3.10+ for OpenVINO GenAI.
+) else (
+  python --version
+  echo [INFO] Preparing AI worker venv (idempotent)...
+  if not exist "ai_worker\.venv" python -m venv ai_worker\.venv
+  call ai_worker\.venv\Scripts\activate.bat
+  python -m pip install --upgrade pip
+  python -m pip install -r ai_worker\requirements.txt
+  if errorlevel 1 (
+    echo [WARN] OpenVINO GenAI pip install failed — CPU/GPU wheels may need manual install.
+  ) else (
+    echo [OK] AI worker Python deps
+  )
+)
+
+REM --- OCR optional ---
+where tesseract >nul 2>&1
+if errorlevel 1 (
+  echo [WARN] Tesseract OCR not found. Template/fixture OCR will be used until installed.
+  echo       Optional: winget install --id UB-Mannheim.TesseractOCR
+) else (
+  echo [OK] Tesseract present
+  tesseract --version
+)
+
+REM --- Default settings (do not overwrite existing) ---
+if not exist "config\settings.json" (
+  echo [INFO] Writing default config\settings.json
+  copy /Y "config\settings.example.json" "config\settings.json" >nul 2>&1
+)
+
+REM --- SQLite DB via binary init ---
+echo [INFO] Building PROJECT X (release)...
+cargo build --release -p projectx-core
+if errorlevel 1 (
+  echo FAIL: cargo build failed
+  exit /b 1
+)
+
+if exist "target\release\projectx.exe" (
+  "target\release\projectx.exe" init
+  "target\release\projectx.exe" doctor
+  echo [INFO] Running initial diagnostics...
+  "target\release\projectx.exe" diagnostics > "data\reports\install_diagnostics.json"
+) else (
+  echo FAIL: projectx.exe missing after build
+  exit /b 1
+)
+
+echo.
+echo ============================================
+echo  INSTALL COMPLETE
+echo  Start with START.bat
+echo  Models already on disk were left untouched.
+echo ============================================
+exit /b 0

@@ -1,0 +1,17 @@
+[package]
+name = "projectx-interface"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PROJECT X fullscreen terminal control panel"
+
+[dependencies]
+projectx-configuration.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+serde.workspace = true
+uuid.workspace = true
