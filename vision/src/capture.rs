@@ -50,7 +50,7 @@ impl CaptureBackendImpl {
             | CaptureBackend::Gdi => {
                 #[cfg(windows)]
                 {
-                    return Ok(Box::new(WindowsCapturer::new()?));
+                    Ok(Box::new(WindowsCapturer::new()?))
                 }
                 #[cfg(not(windows))]
                 {
@@ -216,7 +216,7 @@ mod windows_capture {
                     bail!("GetDIBits failed");
                 }
                 // BGRA -> RGBA
-                for chunk in buffer.chunks_exact_mut(4) {
+                for chunk in buffer.as_chunks_mut::<4>().0 {
                     chunk.swap(0, 2);
                 }
                 let image = ImageBuffer::<Rgba<u8>, _>::from_raw(
