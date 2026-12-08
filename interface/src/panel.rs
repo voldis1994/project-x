@@ -70,7 +70,9 @@ fn ui_loop(
 
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
-                if key.kind != KeyEventKind::Press {
+                // Windows CMD/Terminal often skips F-keys; also accept Repeat.
+                // Ignore pure Release so we do not double-fire when enhancement is on.
+                if key.kind == KeyEventKind::Release {
                     continue;
                 }
                 match key.code {
@@ -78,47 +80,62 @@ fn ui_loop(
                         let _ = cmd_tx.send(UiCommand::Quit);
                         break;
                     }
-                    KeyCode::F(1) | KeyCode::Char('1') if input.is_empty() => {
+                    // Hotkeys work when the command line is empty (prefer letters — F-keys
+                    // are unreliable in many Windows consoles / with Fn lock).
+                    code if input.is_empty() && is_hotkey_start(code) => {
                         let _ = cmd_tx.send(UiCommand::Start);
                     }
-                    KeyCode::F(2) | KeyCode::Char('2') if input.is_empty() => {
+                    code if input.is_empty() && is_hotkey_stop(code) => {
                         let _ = cmd_tx.send(UiCommand::Stop);
                     }
-                    KeyCode::F(3) if input.is_empty() => {
+                    code if input.is_empty() && is_hotkey_analysis(code) => {
                         let _ = cmd_tx.send(UiCommand::SetMode(WorkMode::Analysis));
                     }
-                    KeyCode::F(4) if input.is_empty() => {
+                    code if input.is_empty() && is_hotkey_demo(code) => {
                         let _ = cmd_tx.send(UiCommand::SetMode(WorkMode::Demo));
                     }
-                    KeyCode::F(5) if input.is_empty() => {
+                    code if input.is_empty() && is_hotkey_live(code) => {
                         let _ = cmd_tx.send(UiCommand::SetMode(WorkMode::Live));
                     }
-                    KeyCode::F(6) if input.is_empty() => {
+                    code if input.is_empty() && is_hotkey_scalping(code) => {
                         let _ = cmd_tx.send(UiCommand::SetStyle(TradeStyle::Scalping));
                     }
-                    KeyCode::F(7) if input.is_empty() => {
+                    code if input.is_empty() && is_hotkey_longer(code) => {
                         let _ = cmd_tx.send(UiCommand::SetStyle(TradeStyle::LongerTrade));
                     }
-                    KeyCode::F(8) if input.is_empty() => {
+                    code if input.is_empty() && is_hotkey_diag(code) => {
                         let _ = cmd_tx.send(UiCommand::Diagnostics);
                     }
-                    KeyCode::F(9) if input.is_empty() => {
+                    code if input.is_empty() && is_hotkey_lot_up(code) => {
                         let _ = cmd_tx.send(UiCommand::AdjustLot(0.01));
                     }
-                    KeyCode::F(10) if input.is_empty() => {
+                    code if input.is_empty() && is_hotkey_lot_down(code) => {
                         let _ = cmd_tx.send(UiCommand::AdjustLot(-0.01));
                     }
-                    KeyCode::Char('y') if state.live_auth_pending && input.is_empty() => {
+                    KeyCode::Char('y') | KeyCode::Char('Y')
+                        if state.live_auth_pending && input.is_empty() =>
+                    {
                         let _ = cmd_tx.send(UiCommand::ApproveLive);
                     }
-                    KeyCode::Char('n') if state.live_auth_pending && input.is_empty() => {
+                    KeyCode::Char('n') | KeyCode::Char('N')
+                        if state.live_auth_pending && input.is_empty() =>
+                    {
                         let _ = cmd_tx.send(UiCommand::DenyLive);
                     }
                     KeyCode::Enter => {
                         let text = input.trim().to_string();
                         if !text.is_empty() {
-                            let _ = cmd_tx.send(UiCommand::NaturalLanguage(text));
-                            input.clear();
+                            match dispatch_slash_command(&text, cmd_tx) {
+                                SlashResult::Handled => input.clear(),
+                                SlashResult::Quit => {
+                                    input.clear();
+                                    break;
+                                }
+                                SlashResult::NotCommand => {
+                                    let _ = cmd_tx.send(UiCommand::NaturalLanguage(text));
+                                    input.clear();
+                                }
+                            }
                         }
                     }
                     KeyCode::Backspace => {
@@ -143,7 +160,7 @@ fn draw(f: &mut ratatui::Frame, state: &UiViewState) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3),
-            Constraint::Length(3),
+            Constraint::Length(4),
             Constraint::Length(7),
             Constraint::Length(8),
             Constraint::Min(6),
@@ -170,10 +187,15 @@ fn draw(f: &mut ratatui::Frame, state: &UiViewState) {
     .block(Block::default().borders(Borders::ALL));
     f.render_widget(title, root[0]);
 
-    let controls = Paragraph::new(
-        "F1/1 START  F2/2 STOP  F3 ANALYSIS  F4 DEMO  F5 LIVE  F6 SCALPING  F7 LONGER TRADE  F8 DIAGNOSTICS  F9/F10 LOT±  Ctrl+C quit",
-    )
-    .block(Block::default().borders(Borders::ALL).title("Controls"));
+    let controls = Paragraph::new(vec![
+        Line::from("Burti (bez F):  S=START  X=STOP  A=ANALYSIS  D=DEMO  L=LIVE  K=SCALPING  T=LONGER  G=DIAG  +/-=LOT  Ctrl+C=quit"),
+        Line::from("Vai ieraksti:   /start  /stop  /demo  /live  /analysis  /scalping  /longer  /diag  /lot+  /lot-   (Enter)"),
+    ])
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title("Controls (F-taustiņi CMD bieži nestrādā — lieto burtus)"),
+    );
     f.render_widget(controls, root[1]);
 
     let market = Paragraph::new(vec![
@@ -305,5 +327,133 @@ fn truncate(s: &str, n: usize) -> String {
             "{}…",
             s.chars().take(n.saturating_sub(1)).collect::<String>()
         )
+    }
+}
+
+fn is_hotkey_start(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(1) | KeyCode::Char('1') | KeyCode::Char('s') | KeyCode::Char('S')
+    )
+}
+fn is_hotkey_stop(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(2) | KeyCode::Char('2') | KeyCode::Char('x') | KeyCode::Char('X')
+    )
+}
+fn is_hotkey_analysis(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(3) | KeyCode::Char('3') | KeyCode::Char('a') | KeyCode::Char('A')
+    )
+}
+fn is_hotkey_demo(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(4) | KeyCode::Char('4') | KeyCode::Char('d') | KeyCode::Char('D')
+    )
+}
+fn is_hotkey_live(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(5) | KeyCode::Char('5') | KeyCode::Char('l') | KeyCode::Char('L')
+    )
+}
+fn is_hotkey_scalping(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(6) | KeyCode::Char('6') | KeyCode::Char('k') | KeyCode::Char('K')
+    )
+}
+fn is_hotkey_longer(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(7) | KeyCode::Char('7') | KeyCode::Char('t') | KeyCode::Char('T')
+    )
+}
+fn is_hotkey_diag(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(8) | KeyCode::Char('8') | KeyCode::Char('g') | KeyCode::Char('G')
+    )
+}
+fn is_hotkey_lot_up(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(9) | KeyCode::Char('9') | KeyCode::Char('+') | KeyCode::Char('=')
+    )
+}
+fn is_hotkey_lot_down(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::F(10) | KeyCode::Char('0') | KeyCode::Char('-')
+    )
+}
+
+enum SlashResult {
+    Handled,
+    Quit,
+    NotCommand,
+}
+
+/// Slash commands for Windows consoles where F-keys are unreliable.
+fn dispatch_slash_command(text: &str, cmd_tx: &Sender<UiCommand>) -> SlashResult {
+    let lower = text.trim().to_ascii_lowercase();
+    // Accept both `/start` and bare `start` when typed as the whole line.
+    let cmd = lower.strip_prefix('/').unwrap_or(lower.as_str());
+    match cmd {
+        "start" | "run" => {
+            let _ = cmd_tx.send(UiCommand::Start);
+            SlashResult::Handled
+        }
+        "stop" | "halt" => {
+            let _ = cmd_tx.send(UiCommand::Stop);
+            SlashResult::Handled
+        }
+        "analysis" | "analyze" => {
+            let _ = cmd_tx.send(UiCommand::SetMode(WorkMode::Analysis));
+            SlashResult::Handled
+        }
+        "demo" => {
+            let _ = cmd_tx.send(UiCommand::SetMode(WorkMode::Demo));
+            SlashResult::Handled
+        }
+        "live" => {
+            let _ = cmd_tx.send(UiCommand::SetMode(WorkMode::Live));
+            SlashResult::Handled
+        }
+        "scalping" | "scalp" => {
+            let _ = cmd_tx.send(UiCommand::SetStyle(TradeStyle::Scalping));
+            SlashResult::Handled
+        }
+        "longer" | "long" => {
+            let _ = cmd_tx.send(UiCommand::SetStyle(TradeStyle::LongerTrade));
+            SlashResult::Handled
+        }
+        "diag" | "diagnostics" | "test" => {
+            let _ = cmd_tx.send(UiCommand::Diagnostics);
+            SlashResult::Handled
+        }
+        "lot+" | "lotup" => {
+            let _ = cmd_tx.send(UiCommand::AdjustLot(0.01));
+            SlashResult::Handled
+        }
+        "lot-" | "lotdown" => {
+            let _ = cmd_tx.send(UiCommand::AdjustLot(-0.01));
+            SlashResult::Handled
+        }
+        "workspace" | "capital" | "open" => {
+            // CORE also auto-opens workspace on START; this is an explicit ask.
+            let _ = cmd_tx.send(UiCommand::NaturalLanguage(
+                "open capital.com workspace".into(),
+            ));
+            SlashResult::Handled
+        }
+        "quit" | "exit" => {
+            let _ = cmd_tx.send(UiCommand::Quit);
+            SlashResult::Quit
+        }
+        _ => SlashResult::NotCommand,
     }
 }

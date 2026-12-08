@@ -41,20 +41,39 @@ if not exist "tests\fixtures" mkdir tests\fixtures
 
 REM --- Locate Qwen3-VL OpenVINO model (never re-download if valid) ---
 set "MODEL_PATH="
-if defined PROJECTX_MODEL_PATH if exist "%PROJECTX_MODEL_PATH%\config.json" set "MODEL_PATH=%PROJECTX_MODEL_PATH%"
+if defined PROJECTX_MODEL_PATH if exist "%PROJECTX_MODEL_PATH%" set "MODEL_PATH=%PROJECTX_MODEL_PATH%"
+if not defined MODEL_PATH if exist "data\runtime\model_path.txt" (
+  set /p MODEL_PATH=<data\runtime\model_path.txt
+)
+if defined MODEL_PATH if not exist "%MODEL_PATH%" set "MODEL_PATH="
+if not defined MODEL_PATH if exist "%USERPROFILE%\OpenVINO\Qwen3-VL-8B-Instruct-int4-ov\openvino_model.xml" set "MODEL_PATH=%USERPROFILE%\OpenVINO\Qwen3-VL-8B-Instruct-int4-ov"
 if not defined MODEL_PATH if exist "%USERPROFILE%\OpenVINO\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=%USERPROFILE%\OpenVINO\Qwen3-VL-8B-Instruct-int4-ov"
 if not defined MODEL_PATH if exist "%USERPROFILE%\models\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=%USERPROFILE%\models\Qwen3-VL-8B-Instruct-int4-ov"
 if not defined MODEL_PATH if exist "models\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=%CD%\models\Qwen3-VL-8B-Instruct-int4-ov"
 if not defined MODEL_PATH if exist "C:\Users\Public\Models\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=C:\Users\Public\Models\Qwen3-VL-8B-Instruct-int4-ov"
+if not defined MODEL_PATH if exist "%USERPROFILE%\Downloads\Qwen3-VL-8B-Instruct-int4-ov\config.json" set "MODEL_PATH=%USERPROFILE%\Downloads\Qwen3-VL-8B-Instruct-int4-ov"
+if not defined MODEL_PATH if exist "%USERPROFILE%\.cache\huggingface\hub\models--OpenVINO--Qwen3-VL-8B-Instruct-int4-ov\snapshots" (
+  for /d %%S in ("%USERPROFILE%\.cache\huggingface\hub\models--OpenVINO--Qwen3-VL-8B-Instruct-int4-ov\snapshots\*") do (
+    if exist "%%S\config.json" set "MODEL_PATH=%%S"
+  )
+)
 
 if defined MODEL_PATH (
   echo [OK] Found local model: %MODEL_PATH%
   echo %MODEL_PATH%> data\runtime\model_path.txt
+  set "PROJECTX_MODEL_PATH=%MODEL_PATH%"
 ) else (
-  echo [WARN] OpenVINO/Qwen3-VL-8B-Instruct-int4-ov not found.
-  echo       Place model files under models\Qwen3-VL-8B-Instruct-int4-ov or set PROJECTX_MODEL_PATH.
+  echo [WARN] OpenVINO/Qwen3-VL-8B-Instruct-int4-ov not found locally.
+  echo       Run FETCH_MODEL.bat to download into models\Qwen3-VL-8B-Instruct-int4-ov
   echo       Source: https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
   echo       Installer will NOT delete other projects or models.
+  echo.
+  choice /C YN /M "Download model now with FETCH_MODEL.bat"
+  if not errorlevel 2 (
+    call FETCH_MODEL.bat
+    if exist "data\runtime\model_path.txt" set /p MODEL_PATH=<data\runtime\model_path.txt
+    if defined MODEL_PATH set "PROJECTX_MODEL_PATH=%MODEL_PATH%"
+  )
 )
 
 REM --- Rust toolchain ---

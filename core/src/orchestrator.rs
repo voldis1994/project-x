@@ -131,7 +131,18 @@ fn core_loop(
 
     set_all_ready(&runtime);
     runtime.set_module("memory", ModuleStatus::Ready, "sqlite open");
-    runtime.set_module("ai", ModuleStatus::Ready, format!("device={}", ai_device));
+    if ai_shared.lock().model_path().is_none() {
+        runtime.set_module(
+            "ai",
+            ModuleStatus::Degraded,
+            "Qwen3-VL missing — run FETCH_MODEL.bat",
+        );
+        runtime.write().status_line =
+            "AI model missing locally — run FETCH_MODEL.bat (scalping/OCR can still run)".into();
+        runtime.write().ocr_accuracy = "model=missing".into();
+    } else {
+        runtime.set_module("ai", ModuleStatus::Ready, format!("device={}", ai_device));
+    }
 
     let mut last_ui = Instant::now();
     let mut running = false;
@@ -758,6 +769,31 @@ fn ingest_user_command(
 ) -> Result<()> {
     let lower = text.to_lowercase();
     memory.add_instruction(text)?;
+
+    if lower.contains("open capital")
+        || lower.contains("workspace")
+        || (lower.contains("atver") && lower.contains("capital"))
+    {
+        let paths = ProjectPaths::discover()?;
+        let settings = runtime.read().settings.clone();
+        let mode = runtime.read().work_mode;
+        match projectx_vision::ensure_capital_workspace(&paths, &settings, mode) {
+            Ok(launch) => {
+                runtime.write().status_line = format!(
+                    "Workspace: {} ({})",
+                    launch.browser,
+                    if launch.already_open {
+                        "already open"
+                    } else {
+                        "launched"
+                    }
+                );
+            }
+            Err(e) => {
+                runtime.write().status_line = format!("Workspace open failed: {e}");
+            }
+        }
+    }
 
     if lower.contains("reference") || lower.contains("atskaites") || lower.contains("līmen") {
         if let Some(v) = extract_number(text) {

@@ -41,17 +41,21 @@ START.bat
 
 `INSTALL.bat` ir atkārtoti palaižams: meklē jau lejupielādēto `OpenVINO/Qwen3-VL-8B-Instruct-int4-ov`, **neizdzēš** lietotāja modeļus, sagatavo vidi, kompilē un dzen sākotnējo diagnostiku.
 
-Modelis: https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
+**Modelis (obligāts LONGER TRADE / AI):**
+```bat
+FETCH_MODEL.bat
+```
+Lejupielādē uz `models\Qwen3-VL-8B-Instruct-int4-ov` (vai iestatiet `PROJECTX_MODEL_PATH`).  
+Avots: https://huggingface.co/OpenVINO/Qwen3-VL-8B-Instruct-int4-ov  
+Bez modeļa ātrā vision/OCR/scalping joprojām var darboties; AI paliek `missing-model`.
 
 ## Vadība
 
 Termināļa panelis: **PROJECT X — LOCAL AI**
 
-- F1 START / F2 STOP
-- F3 ANALYSIS / F4 DEMO / F5 LIVE
-- F6 SCALPING / F7 LONGER TRADE
-- F8 DIAGNOSTICS
-- F9/F10 lot ±
+- **Burti (ieteicams Windows CMD):** `S` START · `X` STOP · `A` ANALYSIS · `D` DEMO · `L` LIVE · `K` SCALPING · `T` LONGER · `G` DIAG · `+`/`-` LOT
+- **Komandas rindā:** `/start` `/stop` `/demo` `/live` `/analysis` `/scalping` `/longer` `/diag` (Enter)
+- F1–F10 joprojām atbalstīti, bet daudzos Windows termināļos / ar Fn lock **nestrādā**
 - Dabiskās valodas komandas LV/EN apakšējā rindā
 - LIVE darījumiem vajag Y/N autorizāciju
 - **STOP** aptur jaunās darbības; **neaizver** pozīcijas
