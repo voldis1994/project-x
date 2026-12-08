@@ -56,17 +56,36 @@ impl OcrEngine {
         allow_fixture_hints: bool,
     ) -> Result<u64> {
         let start = Instant::now();
-        if let Some(rect) = regions.rect(RegionRole::Instrument) {
+        // Instrument: dedicated slot first, then header / chart title fallbacks.
+        // Capital.com/trading/platform often puts "US100" / "US Tech 100" in the chart header.
+        let mut instrument_rects: Vec<(Rect, bool)> = Vec::new();
+        if let Some(r) = regions.rect(RegionRole::Instrument) {
+            instrument_rects.push((r, true));
+        }
+        if let Some(r) = regions.rect(RegionRole::Header) {
+            instrument_rects.push((r, false));
+        }
+        if let Some(r) = regions.rect(RegionRole::Chart) {
+            // Top strip of the chart where the symbol title usually sits.
+            instrument_rects.push((
+                Rect {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width.min(420).max(120),
+                    height: r.height.min(48).max(24),
+                },
+                false,
+            ));
+        }
+        for (rect, is_primary_slot) in instrument_rects {
             let text = self.read_region(image, &rect)?;
-            if let Some(inst) = detect_instrument(&text).or_else(|| {
-                // Fixture proxy: dense bright glyphs in instrument slot imply US100 layout.
-                if allow_fixture_hints && bright_blob_ratio(image, &rect) > 0.08 {
-                    Some("US100".into())
-                } else {
-                    None
-                }
-            }) {
+            if let Some(inst) = detect_instrument(&text) {
                 snap.instrument = Some(inst);
+                break;
+            }
+            if allow_fixture_hints && is_primary_slot && bright_blob_ratio(image, &rect) > 0.08 {
+                snap.instrument = Some("US100".into());
+                break;
             }
         }
         if let Some(rect) = regions.rect(RegionRole::AccountBadge) {

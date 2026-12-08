@@ -51,10 +51,66 @@ fn normalize_number(raw: &str) -> Option<f64> {
     s.parse().ok()
 }
 
+/// Normalize OCR noise common on Capital.com headers (O/0, spaces, hyphens).
+fn normalize_instrument_ocr(text: &str) -> String {
+    let mut s = text.to_uppercase();
+    s = s.replace('\u{00a0}', " ");
+    // Common Tesseract confusions near US100.
+    s = s.replace('O', "0").replace('О', "0"); // Latin O / Cyrillic O
+    s = s.replace('|', "1").replace('I', "1").replace('L', "1");
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Detect US100 (Nasdaq-100 CFD) under Capital.com naming variants.
+/// Returns canonical `"US100"` when matched — never invents other instruments.
 pub fn detect_instrument(text: &str) -> Option<String> {
     let upper = text.to_uppercase();
-    for candidate in ["US100", "US 100", "NAS100", "USTEC", "NDX"] {
-        if upper.contains(candidate) {
+    let norm = normalize_instrument_ocr(text);
+
+    // Direct / alias tokens (Capital.com often shows "US100", "US Tech 100", "NAS100").
+    let needles = [
+        "US100",
+        "US 100",
+        "US1 00",
+        "U S100",
+        "NAS100",
+        "NAS 100",
+        "USTEC",
+        "US TEC",
+        "US TECH 100",
+        "USTECH100",
+        "US TECH100",
+        "NASDAQ 100",
+        "NASDAQ100",
+        "NASDAQ-100",
+        "NDX",
+        "US100 CASH",
+        "US 100 CASH",
+        "TECH 100",
+    ];
+    for candidate in needles {
+        let c = candidate.replace('-', " ");
+        if upper.contains(candidate)
+            || upper.replace('-', " ").contains(&c)
+            || norm.contains(&c.replace(' ', ""))
+            || norm.contains(&c)
+        {
+            return Some("US100".to_string());
+        }
+    }
+
+    // Fuzzy: US + 100 nearby after OCR normalization (e.g. "US1OO" → "US100").
+    if norm.contains("US100") || norm.contains("US 100") {
+        return Some("US100".to_string());
+    }
+    if let Some(idx) = norm.find("US") {
+        let tail = &norm[idx..];
+        if tail.contains("100") && tail.len() <= 24 {
             return Some("US100".to_string());
         }
     }
@@ -101,6 +157,10 @@ mod tests {
         assert_eq!(parse_number("BAL 10000.00"), Some(10000.0));
         assert_eq!(parse_number(""), None);
         assert_eq!(detect_instrument("chart US100 5s"), Some("US100".into()));
+        assert_eq!(detect_instrument("US Tech 100"), Some("US100".into()));
+        assert_eq!(detect_instrument("NASDAQ-100 Cash"), Some("US100".into()));
+        assert_eq!(detect_instrument("US1OO"), Some("US100".into())); // OCR O→0
+        assert_eq!(detect_instrument("EURUSD"), None);
         assert_eq!(detect_timeframe_seconds("5s"), Some(5));
     }
 }
