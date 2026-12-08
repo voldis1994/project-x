@@ -258,6 +258,21 @@ impl ExecutionEngine {
         })
     }
 
+    /// Replace the focused Capital.com numeric field (Ctrl+A, type, Enter).
+    pub fn replace_focused_value(&mut self, owner: &str, value: &str) -> Result<ExecutionResult> {
+        let _guard = self.lock.try_acquire(owner)?;
+        self.backend.key_chord(&["ctrl", "a"])?;
+        thread::sleep(Duration::from_millis(30));
+        self.backend.type_text(value)?;
+        thread::sleep(Duration::from_millis(30));
+        self.backend.key_chord(&["enter"])?;
+        Ok(ExecutionResult {
+            ok: true,
+            detail: format!("replaced focused value with {value}"),
+            backend: self.backend.name().into(),
+        })
+    }
+
     pub fn execute_action(
         &mut self,
         owner: &str,

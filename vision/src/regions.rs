@@ -28,6 +28,8 @@ pub enum RegionRole {
     PositionsPanel,
     ClosePositionButton,
     ChartToolbar,
+    StopLossField,
+    TakeProfitField,
     PopupZone,
 }
 
@@ -67,6 +69,8 @@ impl RegionMap {
                     RegionRole::LotSize => UiElementKind::LotSize,
                     RegionRole::Timeframe => UiElementKind::Timeframe,
                     RegionRole::ChartToolbar => UiElementKind::ChartTool,
+                    RegionRole::StopLossField => UiElementKind::StopLoss,
+                    RegionRole::TakeProfitField => UiElementKind::TakeProfit,
                     RegionRole::PopupZone => UiElementKind::Popup,
                     _ => UiElementKind::Other,
                 };
@@ -269,19 +273,52 @@ pub fn detect_regions_from_image(image: &RgbaImage) -> RegionMap {
     };
     regions.push((RegionRole::Chart, chart.clone(), 0.8));
 
-    // Chart toolbar: thin vertical/horizontal bright controls near chart left/top.
-    if let Some(tb) = find_bright_blob(
+    // Chart toolbar: stacked icon slots along the chart's left edge (vertical strip).
+    let tool_slots = collect_vertical_bright_segments(
         image,
-        Rect {
+        &Rect {
             x: chart.x,
             y: chart.y,
-            width: 64.min(chart.width),
-            height: chart.height.min(220),
+            width: 56.min(chart.width),
+            height: chart.height.min(320),
         },
-        20,
-        80,
-    ) {
-        regions.push((RegionRole::ChartToolbar, tb, 0.55));
+        12,
+    );
+    for (i, slot) in tool_slots.into_iter().take(12).enumerate() {
+        let conf = 0.58 + (i as f32) * 0.01;
+        regions.push((RegionRole::ChartToolbar, slot, conf.min(0.75)));
+    }
+
+    // SL / TP: discover bright input-like blobs under BUY/SELL (pixel scan, not fixed offsets).
+    if let (Some(b), Some(s)) = (buy.as_ref(), sell.as_ref()) {
+        let under = Rect {
+            x: b.x.min(s.x) - 8,
+            y: b.y.max(s.y) + b.height.max(s.height) as i32 + 4,
+            width: ((b.width + s.width) as i32 + 40).max(120) as u32,
+            height: 90,
+        };
+        let fields = collect_bright_segments(image, &under, 40);
+        if let Some(sl) = fields.first() {
+            regions.push((RegionRole::StopLossField, sl.clone(), 0.62));
+        }
+        if let Some(tp) = fields.get(1) {
+            regions.push((RegionRole::TakeProfitField, tp.clone(), 0.62));
+        } else if fields.len() == 1 {
+            // Single wide field: split by scanning a second blob below.
+            if let Some(tp) = find_bright_blob(
+                image,
+                Rect {
+                    x: under.x,
+                    y: under.y + 32,
+                    width: under.width,
+                    height: 40,
+                },
+                40,
+                14,
+            ) {
+                regions.push((RegionRole::TakeProfitField, tp, 0.58));
+            }
+        }
     }
 
     // Bottom status strip: balance / equity / pnl / lot / timeframe.
@@ -535,6 +572,79 @@ fn collect_bright_segments(image: &RgbaImage, area: &Rect, min_w: u32) -> Vec<Re
             });
         }
         x += 1;
+    }
+    segs
+}
+
+/// Vertical bright icon slots (chart left toolbar): consecutive bright row runs.
+fn collect_vertical_bright_segments(image: &RgbaImage, area: &Rect, min_h: u32) -> Vec<Rect> {
+    let x0 = area.x.max(0) as u32;
+    let y0 = area.y.max(0) as u32;
+    let x1 = ((area.x + area.width as i32).max(0) as u32).min(image.width());
+    let y1 = ((area.y + area.height as i32).max(0) as u32).min(image.height());
+    if x1 <= x0 || y1 <= y0 {
+        return vec![];
+    }
+    let mut segs = Vec::new();
+    let mid_x = (x0 + x1) / 2;
+    let mut y = y0;
+    while y < y1 {
+        let mut ink = false;
+        for xx in x0..x1 {
+            if pixel_matches(image.get_pixel(xx, y).0, BlobKind::Bright) {
+                ink = true;
+                break;
+            }
+        }
+        if !ink {
+            y += 1;
+            continue;
+        }
+        let start = y;
+        while y < y1 {
+            let mut row_ink = false;
+            for xx in x0..x1 {
+                if pixel_matches(image.get_pixel(xx, y).0, BlobKind::Bright) {
+                    row_ink = true;
+                    break;
+                }
+            }
+            if !row_ink {
+                break;
+            }
+            y += 1;
+        }
+        let h = y.saturating_sub(start);
+        if h >= min_h {
+            // Measure actual ink width in this band for a tighter click target.
+            let mut min_ink_x = x1;
+            let mut max_ink_x = x0;
+            for yy in start..y {
+                for xx in x0..x1 {
+                    if pixel_matches(image.get_pixel(xx, yy).0, BlobKind::Bright) {
+                        min_ink_x = min_ink_x.min(xx);
+                        max_ink_x = max_ink_x.max(xx);
+                    }
+                }
+            }
+            let slot_x = if max_ink_x > min_ink_x {
+                min_ink_x as i32
+            } else {
+                (mid_x as i32) - 12
+            };
+            let slot_w = if max_ink_x > min_ink_x {
+                (max_ink_x - min_ink_x + 1).max(16)
+            } else {
+                28
+            };
+            segs.push(Rect {
+                x: slot_x,
+                y: start as i32,
+                width: slot_w,
+                height: h,
+            });
+        }
+        y += 1;
     }
     segs
 }

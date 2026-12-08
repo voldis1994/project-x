@@ -430,23 +430,41 @@ fn core_loop(
                         for action in actions {
                             if is_chart_tool_action(action.action_type) {
                                 // Chart drawing/tools do not require LIVE money auth.
-                                if let Err(e) = execute_chart_tool(
+                                match execute_chart_tool(
                                     &mut execution,
+                                    &mut vision,
                                     &snap,
                                     &action,
                                     &mut last_click_failed,
                                 ) {
-                                    warn!(error = %e, "chart tool action failed");
-                                    runtime.write().status_line = format!("Chart tool failed: {e}");
-                                } else {
-                                    memory.record_action(
-                                        &format!("{:?}", action.action_type),
-                                        &json!({"params": action.params}),
-                                        "chart-tool",
-                                        true,
-                                    )?;
-                                    runtime.write().status_line =
-                                        format!("Executed chart tool {:?}", action.action_type);
+                                    Ok(verified) => {
+                                        memory.record_action(
+                                            &format!("{:?}", action.action_type),
+                                            &json!({"params": action.params}),
+                                            if verified {
+                                                "chart-tool-verified"
+                                            } else {
+                                                "chart-tool-unverified"
+                                            },
+                                            verified,
+                                        )?;
+                                        runtime.write().status_line = if verified {
+                                            format!(
+                                                "Chart tool {:?} visually verified",
+                                                action.action_type
+                                            )
+                                        } else {
+                                            format!(
+                                                "Chart tool {:?} click ran but no visual change",
+                                                action.action_type
+                                            )
+                                        };
+                                    }
+                                    Err(e) => {
+                                        warn!(error = %e, "chart tool action failed");
+                                        runtime.write().status_line =
+                                            format!("Chart tool failed: {e}");
+                                    }
                                 }
                                 continue;
                             }
@@ -729,12 +747,81 @@ fn is_chart_tool_action(action: ActionType) -> bool {
     )
 }
 
-fn execute_chart_tool(
+fn chart_tool_slot_index(action_type: ActionType) -> usize {
+    // Stable mapping onto detected left-toolbar slots (top → bottom).
+    // Capital.com tool order varies; prefer explicit `tool_index` param when AI provides it.
+    match action_type {
+        ActionType::DrawTrendline => 0,
+        ActionType::DrawHorizontalLine => 1,
+        ActionType::DrawRectangle => 2,
+        ActionType::DrawText | ActionType::DrawPriceLabel => 3,
+        ActionType::DrawLongPositionGraphic | ActionType::DrawShortPositionGraphic => 4,
+        ActionType::DeleteObject => 5,
+        ActionType::RecolorObject | ActionType::MoveObject => 6,
+        ActionType::ZoomChart => 7,
+        _ => 0,
+    }
+}
+
+fn chart_region_fingerprint(image: &image::RgbaImage, chart: &projectx_configuration::Rect) -> u64 {
+    let Some(crop) = crop_image(image, chart) else {
+        return 0;
+    };
+    // Sampled checksum — sensitive enough to catch new drawn ink without hashing every pixel.
+    let mut h: u64 = 0xcbf29ce484222325;
+    let step_x = (crop.width() / 64).max(1);
+    let step_y = (crop.height() / 64).max(1);
+    let mut y = 0u32;
+    while y < crop.height() {
+        let mut x = 0u32;
+        while x < crop.width() {
+            let p = crop.get_pixel(x, y).0;
+            let v = (p[0] as u64) << 16 | (p[1] as u64) << 8 | p[2] as u64;
+            h ^= v.wrapping_add(x as u64).wrapping_mul(0x100000001b3);
+            h = h.wrapping_mul(0x100000001b3);
+            x += step_x;
+        }
+        y += step_y;
+    }
+    h
+}
+
+fn select_chart_tool(
     execution: &mut ExecutionEngine,
     snap: &projectx_configuration::ScreenSnapshot,
     action: &projectx_configuration::ProposedAction,
+) -> Result<bool> {
+    let mut tools: Vec<_> = snap
+        .elements
+        .iter()
+        .filter(|e| e.kind == projectx_configuration::UiElementKind::ChartTool)
+        .collect();
+    tools.sort_by_key(|e| (e.region.y, e.region.x));
+    if tools.is_empty() {
+        return Ok(false);
+    }
+    let idx = action
+        .params
+        .get("tool_index")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or_else(|| chart_tool_slot_index(action.action_type))
+        .min(tools.len().saturating_sub(1));
+    let tool = &tools[idx];
+    let res = execution.click_element("ai-chart-tool", &tool.region)?;
+    thread::sleep(Duration::from_millis(140));
+    Ok(res.ok)
+}
+
+/// Execute a chart drawing/tool action and verify the chart pixels actually changed.
+/// Returns Ok(true) only when visual verification passes — a bare click is not success.
+fn execute_chart_tool(
+    execution: &mut ExecutionEngine,
+    vision: &mut VisionEngine,
+    snap: &projectx_configuration::ScreenSnapshot,
+    action: &projectx_configuration::ProposedAction,
     last_click_failed: &mut bool,
-) -> Result<()> {
+) -> Result<bool> {
     let chart = snap
         .elements
         .iter()
@@ -742,16 +829,14 @@ fn execute_chart_tool(
         .map(|e| e.region.clone())
         .ok_or_else(|| anyhow::anyhow!("chart region not found dynamically"))?;
 
-    // Prefer a detected chart toolbar control; otherwise click near chart left edge tools.
-    let toolbar = snap
-        .elements
-        .iter()
-        .find(|e| e.kind == projectx_configuration::UiElementKind::ChartTool)
-        .map(|e| e.region.clone());
+    let (_, before_img) = vision.observe()?;
+    let before_fp = chart_region_fingerprint(&before_img, &chart);
 
-    if let Some(tb) = toolbar {
-        let _ = execution.click_element("ai-chart", &tb)?;
-        thread::sleep(Duration::from_millis(120));
+    let tool_selected = select_chart_tool(execution, snap, action)?;
+    if !tool_selected {
+        // No individual tool slots detected — refuse to claim success with a blind chart click.
+        *last_click_failed = true;
+        anyhow::bail!("chart tool slots not detected — cannot select instrument reliably");
     }
 
     // Draw/interact on chart using relative params when provided (0..1), else chart center.
@@ -791,30 +876,42 @@ fn execute_chart_tool(
         height: 4,
     };
 
-    match action.action_type {
-        ActionType::DrawTrendline | ActionType::DrawRectangle => {
+    let click_ok = match action.action_type {
+        ActionType::DrawTrendline | ActionType::DrawRectangle | ActionType::DrawHorizontalLine => {
             let r1 = execution.click_element("ai-chart", &p1)?;
             thread::sleep(Duration::from_millis(80));
             let r2 = execution.click_element("ai-chart", &p2)?;
-            *last_click_failed = !(r1.ok && r2.ok);
+            r1.ok && r2.ok
         }
         ActionType::DrawText | ActionType::DrawPriceLabel => {
             let r = execution.click_element("ai-chart", &p1)?;
             if let Some(serde_json::Value::String(text)) = action.params.get("text") {
                 let _ = execution.type_into_focused("ai-chart", text)?;
             }
-            *last_click_failed = !r.ok;
+            r.ok
         }
         ActionType::DeleteObject => {
             let r = execution.click_element("ai-chart", &p1)?;
-            *last_click_failed = !r.ok;
+            r.ok
         }
         _ => {
             let r = execution.click_element("ai-chart", &p1)?;
-            *last_click_failed = !r.ok;
+            r.ok
         }
+    };
+
+    if !click_ok {
+        *last_click_failed = true;
+        return Ok(false);
     }
-    Ok(())
+
+    // Visual verification: chart pixels must change after the draw.
+    thread::sleep(Duration::from_millis(220));
+    let (_, after_img) = vision.observe()?;
+    let after_fp = chart_region_fingerprint(&after_img, &chart);
+    let verified = before_fp != 0 && after_fp != 0 && before_fp != after_fp;
+    *last_click_failed = !verified;
+    Ok(verified)
 }
 
 fn maybe_execute_trade(
@@ -853,6 +950,25 @@ fn maybe_execute_trade(
     let stable_key = format!("{:?}-{:?}", action.action_type, before.instrument);
     if !memory.try_claim_action_key(&format!("{stable_key}-{}", before.captured_at.timestamp()))? {
         return Ok(());
+    }
+
+    // SL / TP: click the detected Capital.com field and type the value — then OCR-verify.
+    if matches!(
+        action.action_type,
+        ActionType::SetStopLoss | ActionType::SetTakeProfit
+    ) {
+        return execute_sl_tp_ui(
+            runtime,
+            memory,
+            positions,
+            execution,
+            vision,
+            ocr,
+            action,
+            signal_label,
+            before,
+            last_click_failed,
+        );
     }
 
     let target = before.elements.iter().find(|e| match action.action_type {
@@ -947,6 +1063,148 @@ fn maybe_execute_trade(
     } else {
         runtime.set_module("verification", ModuleStatus::Degraded, verification.detail);
         // Do not retry open until clarified.
+    }
+    positions.update_from_snapshot(&after);
+    Ok(())
+}
+
+fn action_price_param(action: &projectx_configuration::ProposedAction) -> Option<String> {
+    action
+        .params
+        .get("price")
+        .or_else(|| action.params.get("value"))
+        .or_else(|| action.params.get("level"))
+        .and_then(|v| match v {
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            serde_json::Value::String(s) => Some(s.clone()),
+            _ => None,
+        })
+}
+
+/// Click Capital.com SL/TP field, type the value, OCR-verify the on-screen field changed.
+fn execute_sl_tp_ui(
+    runtime: &SharedRuntime,
+    memory: &MemoryEngine,
+    positions: &PositionManager,
+    execution: &mut ExecutionEngine,
+    vision: &mut VisionEngine,
+    ocr: &OcrEngine,
+    action: &projectx_configuration::ProposedAction,
+    signal_label: &str,
+    before: &projectx_configuration::ScreenSnapshot,
+    last_click_failed: &mut bool,
+) -> Result<()> {
+    let want_kind = match action.action_type {
+        ActionType::SetStopLoss => projectx_configuration::UiElementKind::StopLoss,
+        ActionType::SetTakeProfit => projectx_configuration::UiElementKind::TakeProfit,
+        _ => unreachable!(),
+    };
+    let Some(field) = before.elements.iter().find(|e| e.kind == want_kind) else {
+        runtime.write().status_line = format!(
+            "{:?} field not found on screen — rescanning",
+            action.action_type
+        );
+        vision.invalidate_regions();
+        *last_click_failed = true;
+        return Ok(());
+    };
+    let Some(value) = action_price_param(action) else {
+        runtime.write().status_line = format!(
+            "{:?} missing price/value param — not inventing",
+            action.action_type
+        );
+        *last_click_failed = true;
+        return Ok(());
+    };
+
+    let before_val = before
+        .open_positions
+        .first()
+        .and_then(|p| match action.action_type {
+            ActionType::SetStopLoss => p.stop_loss.value,
+            ActionType::SetTakeProfit => p.take_profit.value,
+            _ => None,
+        });
+
+    let click = execution.click_element("sl-tp", &field.region)?;
+    if !click.ok {
+        *last_click_failed = true;
+        memory.record_action(
+            &format!("{:?}", action.action_type),
+            &json!({"signal": signal_label, "value": value}),
+            "click-failed",
+            false,
+        )?;
+        return Ok(());
+    }
+    let typed = execution.replace_focused_value("sl-tp", &value)?;
+
+    memory.record_action(
+        &format!("{:?}", action.action_type),
+        &json!({"signal": signal_label, "value": value}),
+        &typed.detail,
+        false,
+    )?;
+
+    thread::sleep(Duration::from_millis(400));
+    let (mut after, image) = vision.observe()?;
+    let regions = vision.regions().read().clone();
+    let _ = ocr.enrich(
+        &mut after,
+        &image,
+        &regions,
+        /* allow_fixture_hints */ !cfg!(windows),
+    )?;
+
+    let after_val = after
+        .open_positions
+        .first()
+        .and_then(|p| match action.action_type {
+            ActionType::SetStopLoss => p.stop_loss.value,
+            ActionType::SetTakeProfit => p.take_profit.value,
+            _ => None,
+        });
+    let expected: Option<f64> = value.parse().ok();
+    let verified = match (expected, after_val) {
+        (Some(exp), Some(got)) => (got - exp).abs() < 0.51,
+        // Typed a concrete value but OCR could not read it back — not verified.
+        (Some(_), None) => false,
+        // No numeric expectation: require OCR change or generic screen delta.
+        _ => {
+            let changed = after_val.is_some() && after_val != before_val;
+            changed
+                || VerificationEngine::verify_click_changed(before, &after, action.action_type).ok
+        }
+    };
+
+    *last_click_failed = !verified;
+    memory.record_action(
+        "verify-sl-tp",
+        &json!({
+            "detail": format!("before={before_val:?} after={after_val:?} typed={value}"),
+        }),
+        if verified { "ok" } else { "fail" },
+        verified,
+    )?;
+    if verified {
+        positions.clear_pending();
+        runtime.set_module(
+            "verification",
+            ModuleStatus::Ready,
+            format!("{:?} applied in UI ({value})", action.action_type),
+        );
+        runtime.write().status_line =
+            format!("{:?} executed in Capital.com UI", action.action_type);
+    } else {
+        runtime.set_module(
+            "verification",
+            ModuleStatus::Degraded,
+            format!("{:?} typed but OCR did not confirm", action.action_type),
+        );
+        runtime.write().status_line = format!(
+            "{:?} not visually confirmed — will retry",
+            action.action_type
+        );
     }
     positions.update_from_snapshot(&after);
     Ok(())
